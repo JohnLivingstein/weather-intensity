@@ -813,7 +813,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 4; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports
+const HISTORY_REV = 5; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -995,7 +995,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v5:${lat.toFixed(1)},${lon.toFixed(1)}`; // v5: storm reports count
+const lookupKey = (lat, lon) => `wi-lookup-v6:${lat.toFixed(1)},${lon.toFixed(1)}`; // v6: unknown-precip fix
 
 function lookupMessage(text) {
   const panel = $('lookup-result');

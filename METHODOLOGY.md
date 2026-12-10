@@ -509,6 +509,9 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 | Moderate | 0.20 in/hr | 0.01 in/hr | 0.05 in/hr |
 | Heavy | 0.40 in/hr | 0.02 in/hr | 0.10 in/hr |
 
+- **More than one kind in an hour** (e.g. light snow and rain): the single most dangerous one counts, judged by rate × its type multiplier. One kind's rate is never combined with another kind's multiplier.
+- **"Unknown precipitation"** (UP, reported by automated stations that can't tell the type) counts as light, 0.02 in/hr. It's ignored when another kind is also reported, and on its own its type is guessed from the temperature.
+
 **If a source fails**, the app still scores everything that loaded. Each factor with no data is marked *missing* and contributes 0 Impact points. Its row says which source failed and why.
 
 ---

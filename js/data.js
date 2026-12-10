@@ -4,7 +4,7 @@
 // Node 18+ (the live check passes its own fetch headers).
 
 import { loadClimatology } from './climate.js';
-import { stormReportKind, STORM_REPORTS } from './scoring.js';
+import { stormReportKind, STORM_REPORTS, PRECIP_TYPES } from './scoring.js';
 
 export const FALLBACK_LOCATION = { lat: 43.6282, lon: -83.5572 };
 
@@ -165,7 +165,7 @@ export function precipTypeFromWord(word, modifier) {
   if ((w === 'rain' || w === 'drizzle') && mod === 'freezing') return 'freezingRain';
   if (w.includes('sleet') || w.includes('ice_pellets')) return 'sleet';
   if (w.includes('snow') || w === 'flurries' || w.includes('ice_crystals')) return 'snow';
-  if (w.includes('rain') || w.includes('drizzle') || w.includes('thunderstorm') || w.includes('hail') || w === 'unknown') return 'rain';
+  if (w.includes('rain') || w.includes('drizzle') || w.includes('thunderstorm') || w.includes('hail')) return 'rain';
   return null;
 }
 
@@ -192,6 +192,23 @@ export function precipTypeFromWmo(code) {
   return null;
 }
 
+/**
+ * Several kinds of precipitation reported in one hour (e.g. "-SN UP"): keep
+ * the single most dangerous one, rate × its type multiplier, so one kind's
+ * rate is never scored with another kind's multiplier. Reports of unknown
+ * type ("UP") only count when nothing else was reported; their type is then
+ * guessed from the temperature.
+ */
+export function dominantPrecip(candidates) {
+  const typed = candidates.filter((c) => c.type);
+  let best = null;
+  for (const c of typed.length ? typed : candidates) {
+    const v = c.rate * (c.type ? PRECIP_TYPES[c.type].multiplier : 1);
+    if (!best || v > best.v) best = { ...c, v };
+  }
+  return { types: best?.type ? [best.type] : [], impliedRateIn: best ? best.rate : 0 };
+}
+
 /* ------------------------------------------------------------------ */
 /* Station observations                                                */
 /* ------------------------------------------------------------------ */
@@ -207,19 +224,20 @@ const INTENSITY_RATE = {
 
 function parseObservation(f) {
   const p = f.properties || {};
-  const types = [];
   let thunder = false;
-  let impliedRate = 0;
+  const cands = [];
   for (const w of p.presentWeather || []) {
     const word = String(w.weather || '');
     if (word.includes('thunderstorm') || String(w.modifier || '').includes('thunderstorm')) thunder = true;
+    // "unknown" precipitation (automated stations that can't tell the type) is light and typeless
+    if (word === 'unknown') { cands.push({ type: null, rate: INTENSITY_RATE.snow.light }); continue; }
     const type = precipTypeFromWord(word, w.modifier);
     if (!type) continue;
-    if (!types.includes(type)) types.push(type);
     const intensity = w.intensity === 'light' || w.intensity === 'heavy' ? w.intensity : 'moderate';
     const table = word.includes('drizzle') ? INTENSITY_RATE.drizzle : type === 'snow' || type === 'sleet' ? INTENSITY_RATE.snow : INTENSITY_RATE.rain;
-    impliedRate = Math.max(impliedRate, table[intensity]);
+    cands.push({ type, rate: table[intensity] });
   }
+  const { types, impliedRateIn: impliedRate } = dominantPrecip(cands);
   // Sky cover from cloud layers (oktas → %), highest coverage wins.
   const OKTA = { SKC: 0, CLR: 0, FEW: 19, SCT: 44, BKN: 75, OVC: 100, VV: 100 };
   let sky = null;
@@ -644,6 +662,7 @@ const METAR_RATE = { // liquid in/hr implied by a reported intensity (as for liv
 /** METAR present-weather codes (e.g. "+TSRA BR", "-FZDZ", "VCTS") → types, thunder, implied rate. */
 export function parseMetarWeather(codes) {
   const out = { types: [], thunder: false, impliedRateIn: 0 };
+  const cands = [];
   for (let tok of String(codes || '').trim().split(/\s+/)) {
     if (!tok) continue;
     const intensity = tok[0] === '+' ? 'heavy' : tok[0] === '-' ? 'light' : 'moderate';
@@ -653,16 +672,15 @@ export function parseMetarWeather(codes) {
     if (tok.includes('TS')) out.thunder = true;
     if (vicinity || /^(BL|DR)/.test(tok)) continue; // nearby or blowing: not falling here
     const freezing = tok.includes('FZ');
-    const add = (type, table) => {
-      if (!out.types.includes(type)) out.types.push(type);
-      out.impliedRateIn = Math.max(out.impliedRateIn, table[intensity]);
-    };
+    const add = (type, table) => cands.push({ type, rate: table[intensity] });
     if (/(RA|DZ)/.test(tok)) add(freezing ? 'freezingRain' : 'rain', tok.includes('DZ') && !tok.includes('RA') ? METAR_RATE.drizzle : METAR_RATE.rain);
     if (/PL/.test(tok)) add('sleet', METAR_RATE.snow);
     if (/(SN|SG|IC|GS)/.test(tok)) add('snow', METAR_RATE.snow);
-    if (/(GR|UP)/.test(tok)) add('rain', METAR_RATE.rain);
+    if (/GR/.test(tok)) add('rain', METAR_RATE.rain);
+    // UP = precipitation of unknown type (automated stations): light, type guessed later from temperature
+    if (/UP/.test(tok)) cands.push({ type: null, rate: METAR_RATE.snow.light });
   }
-  return out;
+  return { ...out, ...dominantPrecip(cands) };
 }
 
 const SKY_PCT = { SKC: 0, CLR: 0, NSC: 0, FEW: 19, SCT: 44, BKN: 75, OVC: 100, VV: 100 };

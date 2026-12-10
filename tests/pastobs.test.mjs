@@ -8,7 +8,14 @@ test('METAR weather codes → precipitation types, thunder and implied rate', ()
   assert.deepEqual(parseMetarWeather('-FZDZ'), { types: ['freezingRain'], thunder: false, impliedRateIn: 0.005 });
   assert.deepEqual(parseMetarWeather('VCTS'), { types: [], thunder: true, impliedRateIn: 0 }, 'thunder nearby, nothing falling here');
   assert.deepEqual(parseMetarWeather('BLSN'), { types: [], thunder: false, impliedRateIn: 0 }, 'blowing snow is not falling snow');
-  assert.deepEqual(parseMetarWeather('-SN PL'), { types: ['snow', 'sleet'], thunder: false, impliedRateIn: 0.05 });
+  // mixed: the most dangerous kind (rate × multiplier) wins; sleet (×12) beats light snow (×6)
+  assert.deepEqual(parseMetarWeather('-SN PL'), { types: ['sleet'], thunder: false, impliedRateIn: 0.05 });
+  // unknown precipitation (UP) is light and doesn't override a reported type…
+  assert.deepEqual(parseMetarWeather('-SN UP'), { types: ['snow'], thunder: false, impliedRateIn: 0.02 });
+  // …and on its own it is light with no type (the score guesses it from the temperature)
+  assert.deepEqual(parseMetarWeather('UP BR'), { types: [], thunder: false, impliedRateIn: 0.02 });
+  // a moderate rain rate is never scored with the snow multiplier
+  assert.deepEqual(parseMetarWeather('RA -SN'), { types: ['rain'], thunder: false, impliedRateIn: 0.2 });
   assert.deepEqual(parseMetarWeather(''), { types: [], thunder: false, impliedRateIn: 0 });
 });
 
