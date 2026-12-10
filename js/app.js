@@ -1,7 +1,7 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport } from './report.js';
-import { BANDS, fmt } from './scoring.js';
+import { BANDS, bandRange, fmt } from './scoring.js';
 import { renderChart } from './chart.js';
 
 const LS_REPORT = 'wi-last-report-v1';
@@ -388,7 +388,14 @@ function wirePullToRefresh() {
   window.addEventListener('touchcancel', end);
 }
 
+function renderLegend() {
+  const ul = $('legend');
+  ul.textContent = '';
+  BANDS.forEach((b, i) => ul.append(h('li', { class: `band-${b.key}` }, h('span', { class: 'swatch' }), `${b.label} ${bandRange(i)}`)));
+}
+
 function init() {
+  renderLegend();
   wireToggle('impact-toggle', 'impact-detail');
   wireToggle('anomaly-toggle', 'anomaly-detail');
   wirePullToRefresh();

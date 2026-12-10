@@ -17,7 +17,12 @@
   --band-noticeable: #f2e205;
   --band-rough: #ff8f1f;
   --band-severe: #e0303a;
-  --band-extreme: #a855f7;
+  --band-extreme: #9747ff;
+  --band-violent: #f064e0;
+  --band-destructive: #ffb0e8;
+  --band-catastrophic: #ffffff;
+  --band-apocalyptic: #ffffff;
+  --hazard: #e0303a;          /* stripes on the open-ended top tier */
   --bad: #ff6b6b;
   --ok: #2fbf4a;
   --radius: 18px;
@@ -40,6 +45,11 @@
     --band-rough: #f05a00;
     --band-severe: #a8102a;
     --band-extreme: #7e3ff2;
+    --band-violent: #e0329f;
+    --band-destructive: #62105a;
+    --band-catastrophic: #111111;
+    --band-apocalyptic: #111111;
+    --hazard: #e0303a;
     --bad: #b00020;
     --ok: #13872c;
   }
@@ -138,7 +148,18 @@ button { font: inherit; color: inherit; }
 .band-rough { --band: var(--band-rough); }
 .band-severe { --band: var(--band-severe); }
 .band-extreme { --band: var(--band-extreme); }
+.band-violent { --band: var(--band-violent); }
+.band-destructive { --band: var(--band-destructive); }
+.band-catastrophic { --band: var(--band-catastrophic); }
+.band-apocalyptic { --band: var(--band-apocalyptic); }
 [class*="band-"] .swatch, [class*="band-"] .fill, .bar-fill { background: var(--band); }
+/* Top tier: same ink as Catastrophic plus red hazard stripes, so it never relies on colour alone */
+.band-apocalyptic .swatch, .band-apocalyptic .fill, .band-apocalyptic .tip-key {
+  background: repeating-linear-gradient(135deg, var(--band-apocalyptic) 0 6px, var(--hazard) 6px 10px);
+}
+.chart .stripe-bg { fill: var(--band-apocalyptic); }
+.chart .stripe-fg { fill: var(--hazard); }
+.chart .bar.band-apocalyptic { fill: url(#wi-hazard); }
 
 /* ---------- Breakdown ---------- */
 .detail { margin-top: 6px; border-top: 1px solid var(--hair); padding-top: 12px; }

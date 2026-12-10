@@ -49,6 +49,12 @@ export function renderChart(host, tip, items) {
   const base = m.t + ph;
 
   const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': `Impact Score for the next 24 hours, axis 0 to ${yMax}` });
+  // Hazard-stripe fill for the open-ended top tier (Apocalyptic).
+  const defs = el('defs');
+  const pat = el('pattern', { id: 'wi-hazard', patternUnits: 'userSpaceOnUse', width: 8, height: 8, patternTransform: 'rotate(45)' });
+  pat.append(el('rect', { class: 'stripe-bg', width: 8, height: 8 }), el('rect', { class: 'stripe-fg', width: 3, height: 8 }));
+  defs.append(pat);
+  svg.append(defs);
 
   // Gridlines: band boundaries, plus nice steps above 100 when the axis grows.
   const ticks = [0, 20, 40, 70, 100];

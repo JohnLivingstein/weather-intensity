@@ -23,9 +23,27 @@ The same breakpoints are used for both scores. The top band has no ceiling.
 | 20 – 40 | Noticeable | Noticeable |
 | 40 – 70 | Rough | Unusual |
 | 70 – 100 | Severe | Very unusual |
-| 100 and up | Extreme | Extreme |
+| 100 – 150 | Extreme | Extreme |
+| 150 – 200 | Violent | Exceptional |
+| 200 – 300 | Destructive | Historic |
+| 300 – 500 | Catastrophic | Unprecedented |
+| 500 and up | Apocalyptic | Beyond records |
 
 The Anomaly labels use different words because "Rough" and "Calm" describe weather, not how far it is from normal. The numeric breakpoints are identical.
+
+The bands are only names for stretches of the scale. They do not change the score, which keeps climbing in a straight line through every band.
+
+The tiers above 100 get wider as they go up (50, 50, 100, then 200 points), so each new name marks a clearly bigger event:
+
+| Band | Example | Anomaly equivalent |
+|---|---|---|
+| Extreme | The 1978 Great Lakes blizzard, about 123 | Conditions averaging 3σ from normal |
+| Violent | | 4.5σ |
+| Destructive | A Category 4 hurricane eyewall, about 253 | 6σ |
+| Catastrophic | | 9σ |
+| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,020 | 15σ |
+
+The top band, Apocalyptic, is open-ended. In the app it is drawn with red hazard stripes, so it never depends on color alone.
 
 ---
 

@@ -6,7 +6,7 @@ A phone app (installable web app, no app store) that shows **one number for how 
 
 - **Impact Score**: how rough it is to be outside right now. 0 = calm, 100 = every weather factor at its "clearly severe" benchmark at once. There is no upper limit: historic storms score well above 100.
 - **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
-- **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100+ Extreme.
+- **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100–150 Extreme · 150–200 Violent · 200–300 Destructive · 300–500 Catastrophic · 500+ Apocalyptic.
 
 Tap either score for a factor-by-factor breakdown. The 24-hour chart shows the Impact Score hour by hour, and its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
 

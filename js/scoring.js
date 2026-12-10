@@ -300,13 +300,25 @@ export function alertFloorAt(alerts, t) {
 /* Bands                                                               */
 /* ------------------------------------------------------------------ */
 
+// Labels only: the scores themselves are linear and uncapped, and the top band
+// is open-ended. Anomaly 100 = 3σ on average, 150 = 4.5σ, 200 = 6σ, 300 = 9σ, 500 = 15σ.
 export const BANDS = [
-  { key: 'calm',       min: 0,   label: 'Calm',       anomalyLabel: 'Near normal' },
-  { key: 'noticeable', min: 20,  label: 'Noticeable', anomalyLabel: 'Noticeable' },
-  { key: 'rough',      min: 40,  label: 'Rough',      anomalyLabel: 'Unusual' },
-  { key: 'severe',     min: 70,  label: 'Severe',     anomalyLabel: 'Very unusual' },
-  { key: 'extreme',    min: 100, label: 'Extreme',    anomalyLabel: 'Extreme' },
+  { key: 'calm',         min: 0,   label: 'Calm',         anomalyLabel: 'Near normal' },
+  { key: 'noticeable',   min: 20,  label: 'Noticeable',   anomalyLabel: 'Noticeable' },
+  { key: 'rough',        min: 40,  label: 'Rough',        anomalyLabel: 'Unusual' },
+  { key: 'severe',       min: 70,  label: 'Severe',       anomalyLabel: 'Very unusual' },
+  { key: 'extreme',      min: 100, label: 'Extreme',      anomalyLabel: 'Extreme' },
+  { key: 'violent',      min: 150, label: 'Violent',      anomalyLabel: 'Exceptional' },
+  { key: 'destructive',  min: 200, label: 'Destructive',  anomalyLabel: 'Historic' },
+  { key: 'catastrophic', min: 300, label: 'Catastrophic', anomalyLabel: 'Unprecedented' },
+  { key: 'apocalyptic',  min: 500, label: 'Apocalyptic',  anomalyLabel: 'Beyond records' },
 ];
+
+/** "100–150", or "500+" for the open-ended top band. */
+export function bandRange(i) {
+  const b = BANDS[i], next = BANDS[i + 1];
+  return next ? `${b.min}–${next.min}` : `${b.min}+`;
+}
 
 export function bandFor(score) {
   let band = BANDS[0];

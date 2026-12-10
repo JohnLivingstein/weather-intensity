@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeImpact, computeAnomaly, IMPACT_FACTORS, ANOMALY_FACTORS, ALERT_FLOORS,
-  linearScale, bandFor, feelsLikeF, windChillF, heatIndexF, alertFloor,
+  linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor,
 } from '../js/scoring.js';
 import { SCENARIOS } from './scenarios.mjs';
 
@@ -170,12 +170,20 @@ test('feels-like formulas match NWS reference values', () => {
   assert.equal(feelsLikeF(60, 50, 20), 60);            // mild: air temperature
 });
 
-test('bands: 0–20 Calm, 20–40 Noticeable, 40–70 Rough, 70–100 Severe, 100+ Extreme (open-ended)', () => {
-  assert.equal(bandFor(0).label, 'Calm');
-  assert.equal(bandFor(19.99).label, 'Calm');
-  assert.equal(bandFor(20).label, 'Noticeable');
-  assert.equal(bandFor(40).label, 'Rough');
-  assert.equal(bandFor(70).label, 'Severe');
-  assert.equal(bandFor(100).label, 'Extreme');
-  assert.equal(bandFor(5000).label, 'Extreme');
+test('bands: Calm, Noticeable, Rough, Severe, Extreme, then Violent, Destructive, Catastrophic and an open-ended Apocalyptic', () => {
+  const cases = [
+    [0, 'Calm'], [19.99, 'Calm'], [20, 'Noticeable'], [40, 'Rough'], [70, 'Severe'],
+    [100, 'Extreme'], [149.99, 'Extreme'], [150, 'Violent'], [200, 'Destructive'],
+    [300, 'Catastrophic'], [500, 'Apocalyptic'], [5000, 'Apocalyptic'], [1e9, 'Apocalyptic'],
+  ];
+  for (const [score, label] of cases) assert.equal(bandFor(score).label, label, `score ${score}`);
+  assert.equal(bandRange(BANDS.length - 1), '500+', 'top band has no upper edge');
+  assert.equal(bandRange(4), '100–150');
+  // each band starts where the previous one ends, in increasing order
+  for (let i = 1; i < BANDS.length; i++) assert.ok(BANDS[i].min > BANDS[i - 1].min);
+});
+
+test('the sample storms land in the new upper tiers', () => {
+  assert.equal(impact('historicBlizzard').band.label, 'Extreme');   // ~123
+  assert.equal(impact('hurricane').band.label, 'Destructive');      // ~253
 });
