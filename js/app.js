@@ -1,0 +1,411 @@
+// Weather Intensity — app controller: location, refresh, offline, rendering.
+import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
+import { buildReport } from './report.js';
+import { BANDS, fmt } from './scoring.js';
+import { renderChart } from './chart.js';
+
+const LS_REPORT = 'wi-last-report-v1';
+const STALE_AFTER_MS = 5 * 60e3;   // refresh again when reopened after this long
+const $ = (id) => document.getElementById(id);
+
+const state = { report: null, loading: false, lastRefresh: 0, live: false };
+
+/* ------------------------------------------------------------------ */
+/* DOM helper (all API text goes in via textContent)                   */
+/* ------------------------------------------------------------------ */
+function h(tag, attrs = {}, ...kids) {
+  const n = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs)) {
+    if (v == null || v === false) continue;
+    if (k === 'class') n.className = v;
+    else if (k === 'style') n.style.cssText = v;
+    else n.setAttribute(k, v);
+  }
+  for (const kid of kids.flat()) {
+    if (kid == null || kid === false) continue;
+    n.append(kid instanceof Node ? kid : document.createTextNode(String(kid)));
+  }
+  return n;
+}
+
+const shown = (x) => Math.floor(x + 1e-9); // whole number that never crosses into the next band
+
+function timeFmt(t, tz, opts = { hour: 'numeric', minute: '2-digit' }) {
+  try { return new Intl.DateTimeFormat([], { ...opts, timeZone: tz || undefined }).format(new Date(t)); } catch { return new Date(t).toLocaleTimeString(); }
+}
+function agoText(t) {
+  const min = Math.round((Date.now() - t) / 60e3);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  const hr = Math.floor(min / 60);
+  if (hr < 48) return `${hr} h ${min % 60} min ago`;
+  return `${Math.floor(hr / 24)} days ago`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Location                                                            */
+/* ------------------------------------------------------------------ */
+function getPosition() {
+  return new Promise((resolve) => {
+    const fallback = (reason) => resolve({ ...FALLBACK_LOCATION, source: 'fallback', reason });
+    if (!('geolocation' in navigator)) return fallback('this browser has no location access');
+    navigator.geolocation.getCurrentPosition(
+      (p) => resolve({ lat: p.coords.latitude, lon: p.coords.longitude, accuracy: p.coords.accuracy, source: 'gps' }),
+      (err) => fallback(err.code === 1 ? 'location permission is off' : err.code === 3 ? 'location timed out' : 'location unavailable'),
+      { enableHighAccuracy: true, timeout: 12000, maximumAge: 2 * 60e3 },
+    );
+  });
+}
+
+/* ------------------------------------------------------------------ */
+/* Refresh                                                             */
+/* ------------------------------------------------------------------ */
+async function refresh() {
+  if (state.loading) return;
+  state.loading = true;
+  document.body.classList.add('loading');
+  setStatus('Finding your location…');
+  try {
+    const pos = await getPosition();
+    setStatus('Fetching weather…');
+    let done = 0;
+    const snap = await loadSnapshot({
+      lat: pos.lat, lon: pos.lon, getJSON: makeGetJSON(), storage: safeStorage(),
+      onProgress: (step) => {
+        if (step === 'climo-year') setStatus(`Building 30-year normals… ${++done}/30`);
+      },
+    });
+    const usable = snap.grid || snap.obs || snap.om;
+    if (!usable) throw new Error(Object.values(snap.errors)[0] || 'no weather source answered');
+    const report = buildReport(snap, Date.now());
+    report.location.source = pos.source;
+    report.location.accuracy = pos.accuracy ?? null;
+    report.location.reason = pos.reason ?? null;
+    state.report = report;
+    state.live = true;
+    state.lastRefresh = Date.now();
+    try { localStorage.setItem(LS_REPORT, JSON.stringify(report)); } catch { /* full */ }
+    render(report, { live: true });
+  } catch (e) {
+    const cached = state.report || loadCached();
+    if (cached) {
+      render(cached, { live: false, error: e.message });
+    } else {
+      setStatus(`Couldn't load weather: ${e.message}`);
+      showBanner(navigator.onLine === false ? 'You are offline and there is no saved result yet.' : `Couldn't load weather: ${e.message}`);
+    }
+  } finally {
+    state.loading = false;
+    document.body.classList.remove('loading');
+  }
+}
+
+function safeStorage() {
+  try { localStorage.setItem('wi-test', '1'); localStorage.removeItem('wi-test'); return localStorage; } catch { return null; }
+}
+function loadCached() {
+  try { return JSON.parse(localStorage.getItem(LS_REPORT) || 'null'); } catch { return null; }
+}
+
+function setStatus(text) { $('status').textContent = text; }
+function showBanner(text) {
+  const b = $('banner');
+  if (!text) { b.hidden = true; return; }
+  b.textContent = text;
+  b.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Rendering                                                           */
+/* ------------------------------------------------------------------ */
+function render(r, { live, error } = {}) {
+  const tz = r.location.timeZone;
+  const loc = r.location;
+  $('place').textContent = loc.source === 'fallback' ? `${loc.label} (fallback)` : loc.label;
+  const when = timeFmt(r.generatedAt, tz);
+  setStatus(live ? `Updated ${when}` : `Saved result from ${when} · ${agoText(r.generatedAt)}`);
+  document.body.classList.toggle('stale', !live);
+
+  const banners = [];
+  if (!live) banners.push(`Offline — showing the last result, from ${timeFmt(r.generatedAt, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' })} (${agoText(r.generatedAt)}).${error ? ` (${error})` : ''}`);
+  if (live && loc.source === 'fallback') banners.push(`Using the fallback location because ${loc.reason}. Turn on location for this site to score where you are.`);
+  showBanner(banners.join(' '));
+
+  renderImpact(r);
+  renderAnomaly(r);
+  renderAlerts(r);
+  renderOutlook(r);
+  renderData(r);
+}
+
+function meter(host, score, bandKey) {
+  host.textContent = '';
+  host.className = `${host.className.replace(/\bband-\S+/g, '').trim()} band-${bandKey}`;
+  const max = score <= 100 ? 100 : Math.ceil((score * 1.12) / 10) * 10;
+  const track = h('span', { class: 'track' }, h('span', { class: 'fill', style: `width:${Math.max(0.8, (score / max) * 100)}%` }));
+  host.append(track);
+  for (const v of [20, 40, 70, 100]) {
+    const pct = (v / max) * 100;
+    host.append(h('span', { class: 'tick', style: `left:calc(${pct}% - 1px)` }));
+  }
+  const labels = [0, 20, 40, 70, 100];
+  if (max > 100) labels.push(max);
+  let last = -Infinity;
+  for (const v of labels) {
+    const pct = (v / max) * 100;
+    if (pct - last < 7 && v !== max) continue;
+    const cls = v === 0 ? 'tick-label start' : v === max && max > 100 ? 'tick-label end' : 'tick-label';
+    host.append(h('span', { class: cls, style: `left:${pct}%` }, String(v)));
+    last = pct;
+  }
+}
+
+function setBand(elId, band, label) {
+  const e = $(elId);
+  e.className = `band-label band-${band.key}`;
+  e.querySelector('.txt').textContent = label;
+}
+
+function renderImpact(r) {
+  const imp = r.impact;
+  const iv = $('impact-value');
+  iv.textContent = String(shown(imp.score));
+  iv.dataset.digits = String(Math.min(5, iv.textContent.length));
+  setBand('impact-label', imp.band, imp.band.label);
+  meter($('impact-meter'), imp.score, imp.band.key);
+  const fn = $('impact-floor');
+  if (imp.floorApplied) {
+    fn.hidden = false;
+    fn.textContent = `Raised to ${imp.floor.floor} by the ${imp.floor.alert.event} (weather alone: ${fmt(imp.raw, 1)})`;
+  } else {
+    fn.hidden = true;
+  }
+
+  const d = $('impact-detail');
+  d.textContent = '';
+  const scored = imp.factors.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
+  const zero = imp.factors.filter((f) => !f.missing && f.points === 0);
+  const missing = imp.factors.filter((f) => f.missing);
+  const maxPts = Math.max(1, ...scored.map((f) => f.points));
+  d.append(h('h3', {}, 'Points by factor'));
+  const ul = h('ul', { class: 'rows' });
+  for (const f of scored) {
+    ul.append(h('li', { class: 'row' },
+      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1), h('small', {}, ` / ${f.weight} at severe`))),
+      h('div', { class: 'row-val' }, `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
+      h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
+      f.source ? h('div', { class: 'row-src' }, `Source: ${f.source}`) : null,
+    ));
+  }
+  for (const f of missing) {
+    ul.append(h('li', { class: 'row missing' },
+      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing')),
+      h('div', { class: 'row-src' }, `Counted as 0. ${f.reason || ''}`),
+    ));
+  }
+  d.append(ul);
+  if (zero.length) {
+    d.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${f.display.charAt(0).toLowerCase()}${f.display.slice(1)}`).join(' · ')}`));
+  }
+  d.append(h('div', { class: 'sum' }, h('span', {}, 'Weather total'), h('span', {}, fmt(imp.raw, 1))));
+  if (imp.floorApplied) d.append(h('div', { class: 'sum' }, h('span', {}, `Alert floor (${imp.floor.alert.event})`), h('span', {}, String(imp.floor.floor))));
+  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset). Weights add to 100; nothing is capped.'));
+}
+
+function renderAnomaly(r) {
+  const an = r.anomaly;
+  const d = $('anomaly-detail');
+  d.textContent = '';
+  if (an.score == null) {
+    $('anomaly-value').textContent = '–';
+    setBand('anomaly-label', { key: 'none' }, 'Unavailable');
+    $('anomaly-sub').textContent = an.error ? `No 30-year normals: ${an.error}` : 'No 30-year normals';
+    $('anomaly-meter').textContent = '';
+    d.append(h('p', { class: 'note' }, an.error || 'Climatology could not be loaded.'));
+    return;
+  }
+  $('anomaly-value').textContent = String(shown(an.score));
+  setBand('anomaly-label', an.band, an.band.anomalyLabel);
+  $('anomaly-sub').textContent = `vs ${an.climoPeriod} at ${an.localHour}:00 · tap for breakdown`;
+  meter($('anomaly-meter'), an.score, an.band.key);
+
+  d.append(h('h3', {}, 'Distance from normal'));
+  const ul = h('ul', { class: 'rows' });
+  const rows = [...an.factors].sort((a, b) => (b.points || 0) - (a.points || 0));
+  const maxPts = Math.max(1, ...rows.map((x) => x.points || 0));
+  for (const f of rows) {
+    if (f.missing) {
+      ul.append(h('li', { class: 'row missing' }, h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing'))));
+      continue;
+    }
+    const dec = f.unit === 'in' ? 2 : f.unit === 'mb' ? 1 : 0;
+    const dir = Math.abs(f.z) < 0.05 ? 'right at normal' : `${fmt(Math.abs(f.z), 1)}σ ${f.z > 0 ? 'above' : 'below'} normal`;
+    ul.append(h('li', { class: 'row' },
+      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1))),
+      h('div', { class: 'row-val' }, `Now ${fmt(f.value, dec)} ${f.unit} · normal ${fmt(f.mean, dec)} ± ${fmt(f.std, dec)} · ${dir}`),
+      h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
+      f.source ? h('div', { class: 'row-src' }, `Now from: ${f.source}`) : null,
+    ));
+  }
+  d.append(ul);
+  d.append(h('div', { class: 'sum' }, h('span', {}, 'Anomaly'), h('span', {}, fmt(an.score, 1))));
+  d.append(h('p', { class: 'note' },
+    `Normal = ${an.climoYears} years (${an.climoPeriod}) of hourly ERA5 data for this spot, this date ±7 days, this hour ±1. `,
+    'Anomaly = 33.3 × Σ weight × |z|; 100 means conditions average 3 standard deviations from normal. ',
+    `Not included (no 30-year record): ${an.noClimatology.map((x) => x.label.toLowerCase()).join(', ')}.`));
+}
+
+function renderAlerts(r) {
+  const box = $('alerts');
+  box.textContent = '';
+  const list = (r.alerts || []).filter(Boolean);
+  if (!list.length) { box.hidden = true; return; }
+  box.hidden = false;
+  box.append(h('h2', {}, 'NWS alerts'));
+  const tz = r.location.timeZone;
+  for (const a of list) {
+    const level = /warning/i.test(a.event) ? 'severe' : /watch/i.test(a.event) ? 'rough' : /advisory/i.test(a.event) ? 'noticeable' : 'calm';
+    const span = `${a.onset ? timeFmt(a.onset, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'now'} – ${a.ends ? timeFmt(a.ends, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'until further notice'}`;
+    box.append(h('div', { class: `alert band-${a.severity === 'Extreme' ? 'extreme' : level}` },
+      h('div', { class: 'alert-event' }, a.event, a.activeNow ? ' · in effect' : ' · later'),
+      h('div', { class: 'alert-time' }, span)));
+  }
+}
+
+let lastChartItems = null;
+function renderOutlook(r) {
+  const tz = r.location.timeZone;
+  const hourLabel = (t) => timeFmt(t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, x) => x.toLowerCase());
+  const nowItem = {
+    label: 'Now', longLabel: 'Now', isNow: true, score: r.impact.score, bandKey: r.impact.band.key, bandLabel: r.impact.band.label,
+    floor: r.impact.floorApplied ? { event: r.impact.floor.alert.event } : null,
+    top: r.impact.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3),
+  };
+  const items = [nowItem, ...r.hourly.map((x) => {
+    const band = BANDS.find((b) => b.key === x.band);
+    return {
+      label: hourLabel(x.t), longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false,
+      score: x.score, bandKey: x.band, bandLabel: band.label, floor: x.floor, top: x.top,
+    };
+  })];
+  lastChartItems = items;
+  renderChart($('chart'), $('chart-tip'), items);
+
+  const peak = r.hourly.reduce((a, b) => (b.score > a.score ? b : a), r.hourly[0]);
+  $('outlook-peak').textContent = peak ? `Peak ${shown(peak.score)} (${BANDS.find((b) => b.key === peak.band).label}) at ${timeFmt(peak.t, tz, { hour: 'numeric' })}` : '';
+
+  const tb = $('outlook-table').querySelector('tbody');
+  tb.textContent = '';
+  for (const it of items) {
+    tb.append(h('tr', {}, h('td', {}, it.longLabel), h('td', {}, fmt(it.score, 1)), h('td', {}, it.bandLabel),
+      h('td', {}, it.top[0] ? `${it.top[0].label} ${fmt(it.top[0].points, 1)}` : '—')));
+  }
+}
+
+function renderData(r) {
+  const ul = $('sources');
+  ul.textContent = '';
+  for (const s of r.sources) {
+    ul.append(h('li', { class: s.ok ? 'ok' : 'fail' }, h('span', { class: 'dot' }),
+      h('span', {}, s.name, s.key === 'obs' && s.ok && r.location.station ? ` (${r.location.station.id})` : '',
+        s.ok ? '' : h('span', { class: 'err' }, ` — failed: ${s.error}`))));
+  }
+  const miss = $('missing');
+  miss.textContent = '';
+  const m = r.impact.factors.filter((f) => f.missing);
+  if (m.length) {
+    miss.append(h('p', {}, h('strong', {}, 'Missing right now: '), m.map((f) => f.label).join(', '), '. These count as 0 until data returns.'));
+  } else {
+    miss.append(h('p', {}, 'All 13 Impact factors have data.'));
+  }
+  const loc = r.location;
+  miss.append(h('p', { class: 'muted' },
+    `Location: ${loc.lat.toFixed(4)}, ${loc.lon.toFixed(4)} · ${loc.source === 'gps' ? `GPS ±${Math.round(loc.accuracy || 0)} m` : 'fallback point'}`,
+    loc.office ? ` · NWS ${loc.office}` : ''));
+}
+
+/* ------------------------------------------------------------------ */
+/* Interaction                                                         */
+/* ------------------------------------------------------------------ */
+function wireToggle(btnId, panelId) {
+  const btn = $(btnId), panel = $(panelId);
+  btn.addEventListener('click', () => {
+    const open = btn.getAttribute('aria-expanded') !== 'true';
+    btn.setAttribute('aria-expanded', String(open));
+    panel.hidden = !open;
+    btn.querySelector('.tap-hint').textContent = open ? 'Tap to hide' : (btnId === 'anomaly-toggle' && state.report?.anomaly?.climoPeriod ? `vs ${state.report.anomaly.climoPeriod} at ${state.report.anomaly.localHour}:00 · tap for breakdown` : 'Tap for breakdown');
+  });
+}
+
+function wirePullToRefresh() {
+  const ptr = $('ptr');
+  const text = ptr.querySelector('.ptr-text');
+  const THRESHOLD = 70;
+  let startY = null, dist = 0;
+  window.addEventListener('touchstart', (e) => {
+    if (window.scrollY > 0 || state.loading || e.touches.length !== 1) { startY = null; return; }
+    startY = e.touches[0].clientY; dist = 0;
+    ptr.classList.add('dragging');
+  }, { passive: true });
+  window.addEventListener('touchmove', (e) => {
+    if (startY == null) return;
+    dist = Math.max(0, (e.touches[0].clientY - startY) * 0.5);
+    if (dist > 0 && window.scrollY <= 0) {
+      ptr.style.transform = `translateY(${Math.min(dist, 110)}px)`;
+      ptr.classList.toggle('ready', dist >= THRESHOLD);
+      text.textContent = dist >= THRESHOLD ? 'Release to refresh' : 'Pull to refresh';
+    }
+  }, { passive: true });
+  const end = () => {
+    if (startY == null) return;
+    ptr.classList.remove('dragging', 'ready');
+    if (dist >= THRESHOLD) {
+      text.textContent = 'Refreshing…';
+      ptr.style.transform = 'translateY(64px)';
+      refresh().finally(() => { ptr.style.transform = ''; text.textContent = 'Pull to refresh'; });
+    } else {
+      ptr.style.transform = '';
+    }
+    startY = null; dist = 0;
+  };
+  window.addEventListener('touchend', end);
+  window.addEventListener('touchcancel', end);
+}
+
+function init() {
+  wireToggle('impact-toggle', 'impact-detail');
+  wireToggle('anomaly-toggle', 'anomaly-detail');
+  wirePullToRefresh();
+  $('refresh').addEventListener('click', () => refresh());
+  document.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest('#chart')) { $('chart-tip').hidden = true; document.querySelectorAll('#chart .bar.dim').forEach((b) => b.classList.remove('dim')); }
+  });
+  let resizeTimer;
+  window.addEventListener('resize', () => {
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(() => { if (lastChartItems) renderChart($('chart'), $('chart-tip'), lastChartItems); }, 150);
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && Date.now() - state.lastRefresh > STALE_AFTER_MS) refresh();
+  });
+  window.addEventListener('online', () => refresh());
+
+  // Open instantly: draw the last saved result, then refresh.
+  const cached = loadCached();
+  if (cached && cached.version === 1) {
+    state.report = cached;
+    render(cached, { live: false });
+    showBanner(navigator.onLine === false ? `Offline — showing the last result, from ${agoText(cached.generatedAt)}.` : '');
+    setStatus(`Updating… (showing ${agoText(cached.generatedAt)})`);
+  }
+  refresh();
+
+  if ('serviceWorker' in navigator && location.protocol !== 'file:') {
+    navigator.serviceWorker.register('sw.js').catch(() => { /* app still works online */ });
+  }
+}
+
+init();
+
+// Exposed for debugging in the browser console.
+window.__wi = { state, refresh, render, localParts };

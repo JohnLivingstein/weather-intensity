@@ -1,0 +1,11 @@
+{
+  "name": "weather-intensity",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "One number for how intense the weather is right now, and how far it is from normal.",
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "live": "node scripts/live.mjs"
+  }
+}

@@ -1,0 +1,277 @@
+// Weather Intensity — turns a data snapshot into the scores the app shows.
+// Decides, factor by factor, which source to trust right now (station first,
+// then the NWS forecast grid, then the Open-Meteo model), runs the scoring
+// engine for now and for each of the next 24 hours, and explains gaps.
+
+import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, NO_CLIMATOLOGY, IMPACT_FACTORS } from './scoring.js';
+import {
+  gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
+  omSumBetween, pressureChange3h, precipTypeFromWmo, localParts,
+} from './data.js';
+
+const HOUR = 3600e3;
+const FRESH_OBS_MS = 90 * 60e3;
+const GRID = 'NWS forecast grid';
+const OM = 'Open-Meteo model';
+const AQ = 'Open-Meteo air quality';
+
+export const SOURCE_NAMES = {
+  nws: 'NWS location lookup', grid: 'NWS forecast grid', obs: 'NWS station observation',
+  alerts: 'NWS alerts', om: 'Open-Meteo forecast', aq: 'Open-Meteo air quality', climo: 'Open-Meteo 30-year archive',
+};
+
+// Which sources can supply each Impact factor (used to explain gaps).
+const FACTOR_SOURCES = {
+  thermal: ['obs', 'grid', 'om'], precip: ['grid', 'om', 'obs'], gust: ['obs', 'grid', 'om'],
+  wind: ['obs', 'grid', 'om'], visibility: ['obs', 'grid', 'om'], thunder: ['grid', 'om'], ice: ['grid'],
+  snow: ['grid', 'om'], airQuality: ['aq'], humidity: ['obs', 'grid', 'om'], uv: ['aq'],
+  sky: ['grid', 'obs', 'om'], pressure: ['obs', 'om'],
+};
+// Which condition field feeds each Impact factor.
+const FACTOR_FIELD = {
+  thermal: 'feelsLikeF', precip: 'precipRateIn', gust: 'gustMph', wind: 'windMph', visibility: 'visibilityMi',
+  thunder: 'thunderPct', ice: 'ice12hIn', snow: 'snow12hIn', airQuality: 'aqi', humidity: 'dewPointF',
+  uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb',
+};
+
+function first(...candidates) {
+  for (const [v, src] of candidates) if (v != null && Number.isFinite(v)) return [v, src];
+  return [null, null];
+}
+
+export function ageText(ms) {
+  const min = Math.max(0, Math.round(ms / 60e3));
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  return `${h} h ${min % 60} min ago`;
+}
+
+function windowLabel(src, w) {
+  return w && w.coverage < 0.9 ? `${src} (${Math.round(w.coverage * 12)} of 12 h available)` : src;
+}
+
+/** Conditions at time t from forecast sources only (used for the 24-h outlook). */
+export function forecastConditions(snap, t) {
+  const { grid, om, aq } = snap;
+  const src = {};
+  const set = (key, pair) => { src[key] = pair[1]; return pair[0]; };
+  const omT = omValueAt(om, 'temperature_2m', t);
+  const omRH = omValueAt(om, 'relative_humidity_2m', t);
+  const omW = omValueAt(om, 'wind_speed_10m', t);
+
+  const tempF = set('tempF', first([gridValueAt(grid, 'temperature', t), GRID], [omT, OM]));
+  const dewPointF = set('dewPointF', first([gridValueAt(grid, 'dewpoint', t), GRID], [omValueAt(om, 'dew_point_2m', t), OM]));
+  const windMph = set('windMph', first([gridValueAt(grid, 'windSpeed', t), GRID], [omW, OM]));
+  let gustMph = set('gustMph', first([gridValueAt(grid, 'windGust', t), GRID], [omValueAt(om, 'wind_gusts_10m', t), OM]));
+  if (gustMph != null && windMph != null && gustMph < windMph) gustMph = windMph;
+  const feels = set('feelsLikeF', first(
+    [gridValueAt(grid, 'apparentTemperature', t), GRID],
+    [omT != null ? feelsLikeF(omT, omRH, omW) : null, OM],
+  ));
+  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [omValueAt(om, 'visibility', t), OM]));
+  const skyPct = set('skyPct', first([gridValueAt(grid, 'skyCover', t), GRID], [omValueAt(om, 'cloud_cover', t), OM]));
+
+  const gw = gridWeatherAt(grid, t);
+  const precipRateIn = set('precipRateIn', first(
+    [gridRateAt(grid, 'quantitativePrecipitation', t), GRID],
+    [omHourEndingValue(om, 'precipitation', t), OM],
+  ));
+  let precipTypes = gw.types;
+  src.precipTypes = gw.types.length ? GRID : null;
+  if (!precipTypes.length) {
+    const type = precipTypeFromWmo(omValueAt(om, 'weather_code', t));
+    precipTypes = type ? [type] : [];
+    src.precipTypes = type ? OM : null;
+  }
+
+  let thunderPct = gridValueAt(grid, 'probabilityOfThunder', t);
+  src.thunderPct = thunderPct != null ? GRID : null;
+  if (thunderPct == null && grid) {
+    thunderPct = gw.thunder ? gridValueAt(grid, 'probabilityOfPrecipitation', t) ?? 50 : 0;
+    src.thunderPct = `${GRID} (forecast wording)`;
+  }
+  if (thunderPct == null && om) {
+    const code = omValueAt(om, 'weather_code', t);
+    if (code != null) { thunderPct = code >= 95 ? 100 : 0; src.thunderPct = `${OM} (storm yes/no)`; }
+  }
+
+  const t0 = t - 6 * HOUR, t1 = t + 6 * HOUR;
+  const iceW = gridAmountBetween(grid, 'iceAccumulation', t0, t1);
+  const ice12hIn = iceW ? iceW.amount : null;
+  src.ice12hIn = iceW ? windowLabel(GRID, iceW) : null;
+  const snowG = gridAmountBetween(grid, 'snowfallAmount', t0, t1);
+  const snowO = snowG ? null : omSumBetween(om, 'snowfall', t0, t1);
+  const snow12hIn = (snowG || snowO)?.amount ?? null;
+  src.snow12hIn = snowG ? windowLabel(GRID, snowG) : snowO ? windowLabel(OM, snowO) : null;
+  const pG = gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1);
+  const pO = pG ? null : omSumBetween(om, 'precipitation', t0, t1);
+  const precip12hIn = (pG || pO)?.amount ?? null;
+  src.precip12hIn = pG ? windowLabel(GRID, pG) : pO ? windowLabel(OM, pO) : null;
+
+  const aqi = set('aqi', first([omValueAt(aq?.series, 'us_aqi', t), AQ]));
+  const uvIndex = set('uvIndex', first([omValueAt(aq?.series, 'uv_index', t), AQ]));
+  const pNow = omValueAt(om, 'pressure_msl', t), pThen = omValueAt(om, 'pressure_msl', t - 3 * HOUR);
+  const pressureChange3hMb = set('pressureChange3hMb', first([pNow != null && pThen != null ? pNow - pThen : null, OM]));
+
+  return {
+    conditions: {
+      tempF, dewPointF, windMph, gustMph, feelsLikeF: feels, visibilityMi, skyPct, precipRateIn,
+      precipTypes, thunderPct, ice12hIn, snow12hIn, aqi, uvIndex, pressureChange3hMb, alerts: snap.alerts || [],
+    },
+    extra: { precip12hIn },
+    src,
+  };
+}
+
+/** Conditions right now: the forecast for this hour, overridden by a fresh station report where one exists. */
+export function currentConditions(snap, now) {
+  const base = forecastConditions(snap, now);
+  const c = { ...base.conditions };
+  const src = { ...base.src };
+  let precip12hIn = base.extra.precip12hIn;
+
+  // Current-hour AQ/UV: prefer the API's "current" block.
+  if (snap.aq?.current) {
+    if (snap.aq.current.aqi != null) { c.aqi = snap.aq.current.aqi; src.aqi = AQ; }
+    if (snap.aq.current.uv != null) { c.uvIndex = snap.aq.current.uv; src.uvIndex = AQ; }
+  }
+
+  const obs = snap.obs && now - snap.obs.time <= FRESH_OBS_MS ? snap.obs : null;
+  if (obs) {
+    const label = `Station ${snap.station.id} (${ageText(now - obs.time)})`;
+    // latest non-null value within the freshness window
+    const ob = (field) => {
+      for (const o of snap.obsList) {
+        if (now - o.time > FRESH_OBS_MS) break;
+        if (o[field] != null) return o[field];
+      }
+      return null;
+    };
+    const take = (key, v) => { if (v != null && Number.isFinite(v)) { c[key] = v; src[key] = label; } };
+    take('tempF', ob('tempF'));
+    take('dewPointF', ob('dewPointF'));
+    take('windMph', ob('windMph'));
+    // A missing gust in a fresh report means "no gusts": use the forecast gust, but never below the wind.
+    if (obs.gustMph != null) take('gustMph', obs.gustMph);
+    if (c.gustMph != null && c.windMph != null && c.gustMph < c.windMph) c.gustMph = c.windMph;
+    take('visibilityMi', ob('visibilityMi'));
+    if (src.skyPct !== GRID) take('skyPct', ob('skyPct')); // grid first, then the station's cloud layers
+    if (src.tempF === label) {
+      const rh = ob('rh') ?? (c.dewPointF != null ? rhFromDewPoint(c.tempF, c.dewPointF) : null);
+      c.feelsLikeF = feelsLikeF(c.tempF, rh, c.windMph);
+      src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
+    }
+    // Precipitation: a report of precipitation falling now beats the forecast's average rate.
+    if (obs.precipLastHourIn != null && obs.precipLastHourIn > (c.precipRateIn ?? 0)) {
+      c.precipRateIn = obs.precipLastHourIn; src.precipRateIn = `${label}, last-hour gauge`;
+    }
+    if (obs.impliedRateIn > (c.precipRateIn ?? 0)) {
+      c.precipRateIn = obs.impliedRateIn; src.precipRateIn = `${label} reports "${obs.text || 'precipitation'}"`;
+    }
+    if (obs.precipTypes.length) { c.precipTypes = obs.precipTypes; src.precipTypes = label; }
+    if (obs.thunder) { c.thunderPct = 100; c.thunderNow = true; src.thunderPct = `${label} reports thunder`; }
+    const pc = pressureChange3h(snap.obsList.filter((o) => now - o.time <= 4 * HOUR));
+    if (pc) { c.pressureChange3hMb = pc.change; src.pressureChange3hMb = `Station ${snap.station.id} pressure trend`; }
+  }
+
+  return {
+    conditions: c,
+    src,
+    anomalyInputs: {
+      feelsLikeF: c.feelsLikeF, dewPointF: c.dewPointF, windMph: c.windMph, gustMph: c.gustMph,
+      precip12hIn, snow12hIn: c.snow12hIn, skyPct: c.skyPct, pressureChange3hMb: c.pressureChange3hMb,
+    },
+    anomalySrc: {
+      feelsLikeF: src.feelsLikeF, dewPointF: src.dewPointF, windMph: src.windMph, gustMph: src.gustMph,
+      precip12hIn: src.precip12hIn, snow12hIn: src.snow12hIn, skyPct: src.skyPct, pressureChange3hMb: src.pressureChange3hMb,
+    },
+  };
+}
+
+function errorFor(snap, sources) {
+  const e = snap.errors || {};
+  const msgs = [];
+  for (const s of sources) {
+    let m = e[s];
+    if (!m && (s === 'grid' || s === 'obs') && e.nws) m = e.nws;
+    if (m) msgs.push(`${SOURCE_NAMES[s]}: ${m}`);
+  }
+  return msgs.length ? msgs.join('; ') : 'none of its sources had a value for this time';
+}
+
+/**
+ * Build everything the screen needs. Plain JSON (safe to store for offline use).
+ */
+export function buildReport(snap, now = Date.now()) {
+  const cur = currentConditions(snap, now);
+  const impact = computeImpact(cur.conditions, { at: now });
+  for (const f of impact.factors) {
+    const field = FACTOR_FIELD[f.key];
+    f.source = cur.src[field] || null;
+    if (f.key === 'precip' && cur.src.precipTypes && f.value > 0) f.source += ` · type: ${cur.src.precipTypes}`;
+    if (f.missing) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
+  }
+
+  // Anomaly
+  const tz = snap.timeZone;
+  const lp = localParts(now, tz);
+  let anomaly;
+  if (snap.climo) {
+    const stats = snap.climo.statsFor(lp.m, lp.d, lp.h);
+    anomaly = computeAnomaly(cur.anomalyInputs, stats);
+    for (const r of anomaly.factors) r.source = cur.anomalySrc[r.key] || null;
+    anomaly.climoPeriod = `${snap.climo.firstYear}–${snap.climo.lastYear}`;
+    anomaly.climoYears = snap.climo.yearsLoaded.length;
+    anomaly.climoFromCache = !!snap.climo.fromCache;
+  } else {
+    anomaly = { score: null, band: null, factors: [], missing: [], error: snap.errors?.climo || 'climatology not loaded' };
+  }
+  anomaly.noClimatology = NO_CLIMATOLOGY;
+  anomaly.localHour = lp.h;
+
+  // 24-hour outlook (next 24 whole hours)
+  const h0 = Math.floor(now / HOUR) * HOUR;
+  const hourly = [];
+  for (let i = 1; i <= 24; i++) {
+    const t = h0 + i * HOUR;
+    const fc = forecastConditions(snap, t);
+    const r = computeImpact(fc.conditions, { at: t });
+    const top = r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
+      .map((f) => ({ key: f.key, label: f.label, points: f.points }));
+    hourly.push({
+      t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
+      floor: r.floorApplied ? { level: r.floor.level, event: r.floor.alert.event } : null,
+      missing: r.missing, top,
+    });
+  }
+
+  const alerts = (snap.alerts || []).map((a) => ({
+    event: a.event, headline: a.headline, severity: a.severity, onset: a.onset || a.effective, ends: a.ends || a.expires,
+    activeNow: impactAlertActive(a, now),
+  }));
+
+  const sources = Object.keys(SOURCE_NAMES).filter((k) => k !== 'nws').map((k) => ({
+    key: k, name: SOURCE_NAMES[k],
+    ok: !(snap.errors?.[k] || ((k === 'grid' || k === 'obs') && snap.errors?.nws)),
+    error: snap.errors?.[k] || ((k === 'grid' || k === 'obs') ? snap.errors?.nws : null) || null,
+  }));
+
+  return {
+    version: 1,
+    generatedAt: now,
+    location: {
+      lat: snap.lat, lon: snap.lon,
+      label: snap.place?.city ? `${snap.place.city}, ${snap.place.state}` : `${snap.lat.toFixed(3)}, ${snap.lon.toFixed(3)}`,
+      office: snap.place?.office || null, station: snap.station || null, timeZone: tz,
+    },
+    impact, anomaly, hourly, alerts, sources,
+    conditions: cur.conditions,
+  };
+}
+
+function impactAlertActive(a, t) {
+  const start = a.onset || a.effective, end = a.ends || a.expires;
+  return !(start && t < Date.parse(start)) && !(end && t >= Date.parse(end));
+}
+
+export { IMPACT_FACTORS };

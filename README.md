@@ -1,0 +1,61 @@
+# Weather Intensity
+
+**Open it: https://johnlivingstein.github.io/weather-intensity/**
+
+A phone app (installable web app, no app store) that shows **one number for how intense the weather is right now where you are**, plus how far today is from normal for this place and time of year.
+
+- **Impact Score**: how rough it is to be outside right now. 0 = calm, 100 = every weather factor at its "clearly severe" benchmark at once. There is no upper limit: historic storms score well above 100.
+- **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
+- **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100+ Extreme.
+
+Tap either score for a factor-by-factor breakdown. The 24-hour chart shows the Impact Score hour by hour, and its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
+
+All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
+
+## Install it on your phone
+
+Open **https://johnlivingstein.github.io/weather-intensity/** on your phone, then:
+
+**iPhone (Safari)**
+1. Tap the **Share** button (square with an arrow).
+2. Scroll down and tap **Add to Home Screen**, then **Add**.
+3. Open it from the home screen and tap **Allow** when it asks for your location.
+   If you tapped *Don't Allow*: Settings → Privacy & Security → Location Services → Safari Websites → *While Using the App*.
+
+**Android (Chrome)**
+1. Tap the **⋮** menu.
+2. Tap **Add to Home screen** (or **Install app**), then **Install**/**Add**.
+3. Open it and allow location when asked.
+   To change it later: long-press the icon → App info → Permissions → Location.
+
+Without location permission the app uses the fallback point 43.6282, −83.5572 and says so at the top.
+
+## Data sources (all free, no keys)
+
+National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone).
+
+## Development
+
+No build step. These are plain ES modules.
+
+```bash
+npm test            # unit tests for the scoring (node --test, Node 18+)
+npm run live        # fetch live data for the fallback point and print the full breakdown
+node scripts/live.mjs 42.33 -83.05   # …or any US latitude/longitude
+node scripts/examples.mjs            # regenerate the worked examples in METHODOLOGY.md
+python -m http.server 8765           # serve locally, then open http://localhost:8765
+```
+
+| File | What it does |
+|---|---|
+| `js/scoring.js` | The scoring engine: factors, onsets, references, weights, alert floors, bands. Pure functions. |
+| `js/data.js` | Fetches and normalizes NWS and Open-Meteo data. |
+| `js/climate.js` | Builds and caches the 30-year hourly climatology. |
+| `js/report.js` | Picks the best source per factor, scores now and the next 24 h, explains gaps. |
+| `js/app.js`, `js/chart.js`, `css/app.css`, `index.html` | The app screen. |
+| `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |
+| `tests/` | Unit tests and sample scenarios. |
+
+When you change any file the app loads, bump `VERSION` in `sw.js` so installed copies pick up the change.
+
+Not an official warning service. Always follow NWS warnings.

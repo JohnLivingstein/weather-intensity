@@ -1,0 +1,107 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Weather Intensity</title>
+  <meta name="description" content="One number for how intense the weather is right now where you are, and how far it is from normal.">
+  <meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="Intensity">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon-192.png" sizes="192x192" type="image/png">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div id="ptr" class="ptr" aria-hidden="true"><span class="ptr-icon">↓</span><span class="ptr-text">Pull to refresh</span></div>
+
+  <header class="topbar">
+    <div class="where">
+      <div id="place" class="place">Locating…</div>
+      <div id="status" class="status" role="status" aria-live="polite">Starting…</div>
+    </div>
+    <button id="refresh" class="icon-btn" type="button" aria-label="Refresh now">
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+    </button>
+  </header>
+
+  <div id="banner" class="banner" hidden></div>
+
+  <main id="main">
+    <!-- Impact (hero) -->
+    <section class="card hero" aria-labelledby="impact-title">
+      <button id="impact-toggle" class="hero-btn" type="button" aria-expanded="false" aria-controls="impact-detail">
+        <span id="impact-title" class="kicker">Impact · how rough it is outside</span>
+        <span class="hero-row">
+          <span id="impact-value" class="hero-value">–</span>
+          <span class="hero-side">
+            <span id="impact-label" class="band-label"><span class="swatch"></span><span class="txt">–</span></span>
+            <span class="tap-hint">Tap for breakdown</span>
+          </span>
+        </span>
+        <span id="impact-meter" class="meter" aria-hidden="true"></span>
+        <span id="impact-floor" class="floor-note" hidden></span>
+      </button>
+      <div id="impact-detail" class="detail" hidden></div>
+    </section>
+
+    <!-- Anomaly -->
+    <section class="card" aria-labelledby="anomaly-title">
+      <button id="anomaly-toggle" class="hero-btn anomaly-btn" type="button" aria-expanded="false" aria-controls="anomaly-detail">
+        <span id="anomaly-title" class="kicker">Anomaly · how far from normal here today</span>
+        <span class="hero-row">
+          <span id="anomaly-value" class="anomaly-value">–</span>
+          <span class="hero-side">
+            <span id="anomaly-label" class="band-label"><span class="swatch"></span><span class="txt">–</span></span>
+            <span id="anomaly-sub" class="tap-hint">Tap for breakdown</span>
+          </span>
+        </span>
+        <span id="anomaly-meter" class="meter meter-sm" aria-hidden="true"></span>
+      </button>
+      <div id="anomaly-detail" class="detail" hidden></div>
+    </section>
+
+    <!-- Alerts -->
+    <section id="alerts" class="card alerts" hidden aria-label="NWS alerts"></section>
+
+    <!-- 24-hour outlook -->
+    <section class="card" aria-labelledby="outlook-title">
+      <div class="card-head">
+        <h2 id="outlook-title">Next 24 hours</h2>
+        <div id="outlook-peak" class="muted"></div>
+      </div>
+      <div id="chart" class="chart"></div>
+      <div id="chart-tip" class="chart-tip" role="tooltip" hidden></div>
+      <ul class="legend" aria-label="Bands">
+        <li class="band-calm"><span class="swatch"></span>Calm 0–20</li>
+        <li class="band-noticeable"><span class="swatch"></span>Noticeable 20–40</li>
+        <li class="band-rough"><span class="swatch"></span>Rough 40–70</li>
+        <li class="band-severe"><span class="swatch"></span>Severe 70–100</li>
+        <li class="band-extreme"><span class="swatch"></span>Extreme 100+</li>
+      </ul>
+      <details class="table-view">
+        <summary>Show as list</summary>
+        <table id="outlook-table"><thead><tr><th scope="col">Hour</th><th scope="col">Impact</th><th scope="col">Band</th><th scope="col">Biggest factor</th></tr></thead><tbody></tbody></table>
+      </details>
+    </section>
+
+    <!-- Data quality -->
+    <section class="card" aria-labelledby="data-title">
+      <h2 id="data-title">Data</h2>
+      <ul id="sources" class="sources"></ul>
+      <div id="missing" class="missing"></div>
+    </section>
+
+    <footer class="foot">
+      <a id="method-link" href="METHODOLOGY.html">How the scores are calculated</a>
+      <span class="muted">Sources: National Weather Service, Open-Meteo (ERA5, CAMS). Not an official warning service; always heed NWS warnings.</span>
+    </footer>
+  </main>
+
+  <script type="module" src="js/app.js"></script>
+</body>
+</html>
