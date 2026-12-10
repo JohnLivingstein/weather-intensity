@@ -98,6 +98,14 @@
         </button>
         <div id="history-sub" class="muted outlook-peak"></div>
       </div>
+      <form id="lookup" class="lookup" autocomplete="off">
+        <label for="lookup-date">Look up a day</label>
+        <div class="lookup-row">
+          <input id="lookup-date" type="date" min="1940-01-01" required>
+          <button class="text-btn" type="submit">Look up</button>
+        </div>
+      </form>
+      <div id="lookup-result" class="day-detail" aria-live="polite" hidden></div>
       <div id="history-chart" class="chart chart-sm"></div>
       <div id="history-tip" class="chart-tip" role="tooltip" hidden></div>
       <p class="note">Each bar runs from the day's low to its peak. Tap a day to see why it peaked. Every day is saved on this phone and kept; full screen (⤢) shows them all. Rebuilt hour by hour from the weather model's record of the past and past air quality, not station measurements. Past alerts aren't available, so no alert floors.</p>

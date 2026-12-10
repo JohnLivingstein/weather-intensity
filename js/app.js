@@ -1,6 +1,6 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
-import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
-import { buildReport } from './report.js';
+import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
+import { buildReport, scoreDays } from './report.js';
 import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS } from './scoring.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
@@ -819,7 +819,8 @@ function historyItem(e, tz) {
     : (e.peak.top || []).map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts }));
   return {
     entry: e, day: e.day, label: at(e.day, { month: 'short', day: 'numeric' }), monthLabel: at(e.day, { month: 'short' }),
-    longLabel: at(e.day, { weekday: 'short', month: 'short', day: 'numeric' }),
+    // the year shows when it isn't this year (old looked-up days, last December in January)
+    longLabel: at(e.day, { weekday: 'short', month: 'short', day: 'numeric', ...(e.day.slice(0, 4) !== String(new Date().getFullYear()) ? { year: 'numeric' } : {}) }),
     peak: e.peak.score, low: e.low.score, bandKey: band.key, bandLabel: band.label,
     peakAt: timeFmt(e.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(e.low.t, tz, { hour: 'numeric' }), top,
   };
@@ -846,8 +847,9 @@ function renderHistory(r) {
   const tz = r.location.timeZone;
   if (historyMergedFor !== r) { historyAll = mergeHistory(r).map((e) => historyItem(e, tz)); historyMergedFor = r; }
   const card = $('history');
-  if (!historyAll.length) { card.hidden = true; return; }
   card.hidden = false;
+  updateLookupRange(r);
+  if (!historyAll.length) { $('history-chart').textContent = ''; return; }
   historyDays = historyAll.slice(-30);
   const worst = historyDays.reduce((a, b) => (b.peak > a.peak ? b : a), historyDays[0]);
   $('history-title').textContent = `Past ${historyDays.length} days`;
@@ -870,14 +872,25 @@ function renderHistory(r) {
 }
 
 function renderHistoryDetail(d, tz) {
-  const panel = $('history-detail');
+  renderDayRecord($('history-detail'), d, tz, {
+    onClose: () => {
+      historyOpen = null;
+      if (historyApi) historyApi.hide();
+      $('history-chart').querySelectorAll('.hbar.active').forEach((b) => b.classList.remove('active'));
+    },
+  });
+}
+
+/**
+ * One past day in a panel: title with its peak and low, hours per band, an
+ * hourly bar chart, and why it peaked (full breakdown, or top factors for
+ * compact days). Used for history and for looked-up days.
+ */
+function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
   panel.textContent = '';
   const e = d.entry;
   const close = h('button', { type: 'button', class: 'day-close', 'aria-label': 'Close' }, '×');
-  close.addEventListener('click', () => {
-    historyOpen = null; panel.hidden = true; if (historyApi) historyApi.hide();
-    $('history-chart').querySelectorAll('.hbar.active').forEach((b) => b.classList.remove('active'));
-  });
+  close.addEventListener('click', () => { panel.hidden = true; onClose(); });
   const lowBand = BANDS.find((b) => b.key === e.low.band) || BANDS[0];
   panel.append(h('div', { class: 'day-head' },
     h('div', {},
@@ -887,6 +900,17 @@ function renderHistoryDetail(d, tz) {
     close));
   const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
   if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
+  if (note) panel.append(h('p', { class: 'lookup-note' }, note));
+
+  // Hour by hour (tap a bar for its score and top factors).
+  const items = hourlyItems(d, tz);
+  if (items.length) {
+    const host = h('div', { class: 'chart day-hours', 'aria-label': `Impact Score hour by hour on ${d.longLabel}` });
+    const tip = h('div', { class: 'chart-tip', role: 'tooltip', hidden: true });
+    panel.append(host, tip);
+    panel.hidden = false; // must be laid out before the chart measures itself
+    renderChart(host, tip, items);
+  }
   if (e.peak.factors) {
     appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
   } else {
@@ -896,6 +920,98 @@ function renderHistoryDetail(d, tz) {
     panel.append(h('p', { class: 'note' }, `Days older than the newest ${HISTORY_FULL_DAYS} keep only their top factors, to leave room for years of history.`));
   }
   panel.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Look up a day                                                       */
+/* ------------------------------------------------------------------ */
+const LOOKUP_CACHE_MAX = 40;
+const lookupKey = (lat, lon) => `wi-lookup-v2:${lat.toFixed(1)},${lon.toFixed(1)}`;
+
+function lookupMessage(text) {
+  const panel = $('lookup-result');
+  panel.textContent = '';
+  const close = h('button', { type: 'button', class: 'day-close', 'aria-label': 'Close' }, '×');
+  close.addEventListener('click', () => { panel.hidden = true; });
+  panel.append(h('div', { class: 'day-head' }, h('p', { class: 'lookup-msg' }, text), close));
+  panel.hidden = false;
+}
+
+/**
+ * Look up one date:
+ *  - today and the next 7 days → that day in the 7-day outlook (its "why" panel);
+ *  - a day saved on this phone → its saved record;
+ *  - any other past date (1940 → about 5 days ago) → rebuilt from the ERA5
+ *    weather archive and scored with the same formula (no visibility; air
+ *    quality only from about 2022). Looked-up days are cached, not added to history.
+ */
+async function lookUpDay(day) {
+  const r = state.report;
+  if (!r || !day) return;
+  const tz = r.location.timeZone;
+  const today = localParts(Date.now(), tz);
+  const todayKey = `${today.y}-${String(today.m).padStart(2, '0')}-${String(today.d).padStart(2, '0')}`;
+
+  const items = lastChartItems || [];
+  const g = items.length ? groupDays(items).find((x) => x.day === day) : null;
+  if (g) {
+    $('lookup-result').hidden = true;
+    openDay = g.day;
+    renderDays(items, r);
+    $('day-detail').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    if (chartApi) chartApi.show(g.peak);
+    return;
+  }
+  if (day > todayKey) { lookupMessage('Forecasts only reach 7 days ahead. Pick a date up to a week from today, or any past date.'); return; }
+  if (day < '1940-01-01') { lookupMessage('The weather archive starts on January 1, 1940.'); return; }
+
+  const saved = historyAll.find((x) => x.day === day);
+  if (saved) {
+    renderDayRecord($('lookup-result'), saved, tz, { note: 'Saved on this phone.' });
+    return;
+  }
+
+  const show = (entry) => {
+    renderDayRecord($('lookup-result'), historyItem(entry, tz), tz, {
+      note: 'Rebuilt from the ERA5 weather archive (a model of past weather, not station measurements). It has no visibility; air quality only exists from about 2022.',
+    });
+  };
+  let cache = {};
+  try { cache = JSON.parse(localStorage.getItem(lookupKey(r.location.lat, r.location.lon)) || '{}'); } catch { /* ignore */ }
+  if (cache[day]) { show(cache[day]); return; }
+
+  lookupMessage(`Looking up ${timeFmt(Date.parse(`${day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}…`);
+  try {
+    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, getJSON: makeGetJSON() });
+    const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
+      : key === 'airQuality' || key === 'uv' ? 'No air-quality record for that date (records start around 2022).'
+        : 'No record for this hour.');
+    const entry = scoreDays(snap, snap.timeZone || tz, snap.om.times[0], snap.om.times[snap.om.times.length - 1] + HOUR, { reason })
+      .find((x) => x.day === day);
+    if (!entry) {
+      lookupMessage('No archive data for that day yet. The archive runs about 5 days behind; recent days appear in your history instead.');
+      return;
+    }
+    for (const f of entry.peak.factors) if (f.source) f.source = f.source.replaceAll('Open-Meteo model', 'ERA5 weather archive');
+    cache[day] = entry;
+    const keys = Object.keys(cache);
+    for (const k of keys.slice(0, Math.max(0, keys.length - LOOKUP_CACHE_MAX))) delete cache[k];
+    try { localStorage.setItem(lookupKey(r.location.lat, r.location.lon), JSON.stringify(cache)); } catch { /* full: still show it */ }
+    show(entry);
+  } catch (err) {
+    lookupMessage(navigator.onLine === false ? 'You are offline. Looking up a day that isn\'t saved needs a connection.' : `Couldn't look that day up: ${err.message}`);
+  }
+}
+
+function wireLookup() {
+  const input = $('lookup-date');
+  $('lookup').addEventListener('submit', (e) => { e.preventDefault(); lookUpDay(input.value); });
+}
+
+/** The date picker's range: the archive's first day to the end of the 7-day outlook. */
+function updateLookupRange(r) {
+  const p = localParts(Date.now() + 7 * 86400e3, r.location.timeZone);
+  $('lookup-date').max = `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
 }
 
 /** Every saved day as a spreadsheet file (shared on phones, downloaded on computers). */
@@ -1026,6 +1142,7 @@ function wireFullscreen() {
   $('outlook-expand').addEventListener('click', (e) => openFullscreen('outlook', e.currentTarget));
   $('history-expand').addEventListener('click', (e) => openFullscreen('history', e.currentTarget));
   $('history-export').addEventListener('click', exportHistoryCsv);
+  wireLookup();
   wirePinch();
   $('fs-close').addEventListener('click', () => closeFullscreen());
   window.addEventListener('popstate', () => closeFullscreen({ fromHistory: true })); // phone back button

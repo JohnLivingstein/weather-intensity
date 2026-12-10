@@ -423,6 +423,10 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Kept indefinitely on the phone:**
   - The newest 60 days keep every detail.
   - Older days keep a compact record of about 0.4 KB: peak and low with their times, hours per band, the top 3 factors at the peak, and the 24 hourly scores. Ten years of days is about 1.5 MB.
+- **Looking up any day:** the date picker on the history card covers any date from January 1, 1940 to a week from today.
+  - **Today and the next 7 days** open that day's forecast panel.
+  - **Days saved on the phone** show their saved record.
+  - **Any other past date** is rebuilt hour by hour from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today) and scored with the same formula. The archive has no visibility, and air quality and UV exist only from about 2022, so those count as 0 and are marked missing. Example: the Great Blizzard of January 26, 1978 at the default location scores **142 (Extreme)**. Looked-up days are cached on the phone, but they aren't added to the daily history.
 - **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
 **Precipitation rate:**

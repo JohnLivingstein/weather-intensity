@@ -266,7 +266,7 @@ export function pressureChange3h(obsList) {
 /* Open-Meteo helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-function omSeries(json) {
+export function omSeries(json) {
   const h = json?.hourly;
   if (!h || !Array.isArray(h.time)) return null;
   const units = json.hourly_units || {};
@@ -513,4 +513,40 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
 
   await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart]);
   return snap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Looking up any past day                                             */
+/* ------------------------------------------------------------------ */
+
+const shiftDay = (day, n) => {
+  const t = Date.parse(`${day}T12:00:00Z`) + n * 86400e3;
+  return new Date(t).toISOString().slice(0, 10);
+};
+
+/**
+ * Hourly weather for one past date (and the days either side, for the 12-h
+ * windows) from the Open-Meteo archive (ERA5 reanalysis, 1940 → about 5 days
+ * ago), plus past air quality where it exists (about 2022 on). Returns a
+ * snapshot-shaped object the scoring code can use like a forecast.
+ */
+export async function loadArchiveDay({ lat, lon, day, getJSON = makeGetJSON() }) {
+  const range = { start_date: shiftDay(day, -1), end_date: shiftDay(day, 1) };
+  const common = { latitude: fix(lat), longitude: fix(lon), timeformat: 'unixtime', timezone: 'auto', ...range };
+  const archUrl = 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({
+    ...common,
+    hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl,weather_code',
+    temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
+  });
+  const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({ ...common, hourly: 'us_aqi,uv_index' });
+  const [arch, aq] = await Promise.allSettled([getJSON(archUrl), getJSON(aqUrl)]);
+  if (arch.status !== 'fulfilled') throw new Error(arch.reason?.message || 'the weather archive did not answer');
+  const om = omSeries(arch.value);
+  const aqSeries = aq.status === 'fulfilled' ? omSeries(aq.value) : null;
+  const hasAq = !!aqSeries?.us_aqi?.some((v) => v != null);
+  return {
+    lat, lon, om, aq: hasAq ? { series: aqSeries, current: null } : null, grid: null, obs: null, obsList: [],
+    alerts: [], ens: null, timeZone: arch.value.timezone, fetchedAt: Date.parse(`${day}T12:00:00Z`),
+    errors: hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' },
+  };
 }

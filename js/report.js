@@ -328,31 +328,31 @@ function slimFactor(f, src, reason) {
   };
 }
 
-const dayKeyOf = (t, tz) => { const p = localParts(t, tz); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
+export const dayKeyOf = (t, tz) => { const p = localParts(t, tz); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
 
 /**
  * Rebuild each of the last 30 days hour by hour from the model's record of the
  * past (Open-Meteo past days) and past air quality, scored with the same
  * formula. Past alerts aren't available, so history has no alert floors.
  */
-function buildHistory(snap, now, tz) {
-  if (!snap.om) return [];
-  const today = dayKeyOf(now, tz);
-  const h0 = Math.floor(now / HOUR) * HOUR;
+/**
+ * Score every hour from fromT to toT with the same formula and summarise each
+ * local day: peak (with full breakdown), low, hours per band, and a compact
+ * hourly record. Used for history and for looking up any past date.
+ */
+export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for this hour.', beforeDay = null } = {}) {
   const days = new Map();
-  // Every past hour the snapshot has (3 days on a normal refresh, up to 92 when filling gaps).
-  const first = Math.max(snap.om.times[0], h0 - 93 * 24 * HOUR);
-  for (let t = Math.ceil(first / HOUR) * HOUR; t < h0; t += HOUR) {
+  for (let t = Math.ceil(fromT / HOUR) * HOUR; t < toT; t += HOUR) {
     const day = dayKeyOf(t, tz);
-    if (day >= today) continue;
+    if (beforeDay && day >= beforeDay) continue;
     const fc = forecastConditions(snap, t);
     fc.conditions.alerts = [];
     const r = computeImpact(fc.conditions, { at: t });
-    if (r.missing.includes('thermal')) continue; // no model data for this hour
+    if (r.missing.includes('thermal')) continue; // no data for this hour
     if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [] });
     const d = days.get(day);
     d.n++;
-    // Compact hourly record (for zooming into a past day): time, score, band, top 3 factors as [key, points].
+    // Compact hourly record (for zooming into a day): time, score, band, top 3 factors as [key, points].
     d.hourly.push({
       t, s: Math.round(r.score * 10) / 10, b: r.band.key,
       top: r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
@@ -362,10 +362,6 @@ function buildHistory(snap, now, tz) {
     if (!d.peak || r.score > d.peak.r.score) d.peak = { t, r, fc };
     if (!d.low || r.score < d.low.score) d.low = { t, score: r.score, band: r.band.key };
   }
-  const reason = (key) => {
-    const failed = errorFor(snap, FACTOR_SOURCES[key]);
-    return failed.startsWith('none of') ? 'No record for this hour.' : failed;
-  };
   return [...days.values()].filter((d) => d.n >= 20).map((d) => ({
     day: d.day, hours: d.n, counts: d.counts,
     peak: {
@@ -375,6 +371,23 @@ function buildHistory(snap, now, tz) {
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
     hourly: d.hourly,
   }));
+}
+
+/**
+ * Rebuild the past days the snapshot covers from the model's record of the
+ * past (Open-Meteo past days) and past air quality. Past alerts aren't
+ * available, so history has no alert floors.
+ */
+function buildHistory(snap, now, tz) {
+  if (!snap.om) return [];
+  const h0 = Math.floor(now / HOUR) * HOUR;
+  // Every past hour the snapshot has (3 days on a normal refresh, up to 92 when filling gaps).
+  const first = Math.max(snap.om.times[0], h0 - 93 * 24 * HOUR);
+  const reason = (key) => {
+    const failed = errorFor(snap, FACTOR_SOURCES[key]);
+    return failed.startsWith('none of') ? 'No record for this hour.' : failed;
+  };
+  return scoreDays(snap, tz, first, h0, { reason, beforeDay: dayKeyOf(now, tz) });
 }
 
 /**
