@@ -1,8 +1,9 @@
-// Weather Intensity — forecast uncertainty from an ensemble.
-// The same Impact formula is run on each of the GFS ensemble's 31 members
-// (31 slightly different versions of the forecast). How far apart their
-// scores land says how sure the forecast is. Pure functions; see
-// METHODOLOGY.md §5 ("How sure is the forecast?").
+// Weather Intensity — forecast uncertainty from a multi-model ensemble.
+// The same Impact formula is run on every member of several models'
+// ensembles (GFS, ECMWF, ICON, GEM, UKMO: 161 slightly different versions of
+// the forecast). How far apart their scores land says how sure the forecast
+// is. Each model counts equally, however many members it has. Pure
+// functions; see METHODOLOGY.md §5 ("How sure is the forecast?").
 
 /** p-th percentile (0–100) of numbers, linear interpolation between ranks. */
 export function percentile(values, p) {
@@ -14,6 +15,31 @@ export function percentile(values, p) {
 }
 
 /**
+ * p-th percentile (0–100) where each value carries a weight (members of a
+ * model with fewer members weigh more, so every model counts equally). Each
+ * value sits at the middle of its share of the total weight; interpolates
+ * between neighbours.
+ */
+export function weightedPercentile(values, weights, p) {
+  const pairs = values.map((v, i) => [v, weights ? weights[i] : 1])
+    .filter(([v, w]) => Number.isFinite(v) && w > 0).sort((a, b) => a[0] - b[0]);
+  if (!pairs.length) return null;
+  const total = pairs.reduce((t, [, w]) => t + w, 0);
+  let cum = 0;
+  const pts = pairs.map(([v, w]) => { const mid = cum + w / 2; cum += w; return [mid / total, v]; });
+  const q = p / 100;
+  if (q <= pts[0][0]) return pts[0][1];
+  if (q >= pts[pts.length - 1][0]) return pts[pts.length - 1][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (pts[i][0] >= q) {
+      const [x0, y0] = pts[i - 1], [x1, y1] = pts[i];
+      return x1 === x0 ? y1 : y0 + ((y1 - y0) * (q - x0)) / (x1 - x0);
+    }
+  }
+  return pts[pts.length - 1][1];
+}
+
+/**
  * The likely range around our score. The members' spread (10th → 90th
  * percentile, measured from their median) is laid around the app's own score,
  * so the range always contains the number shown and keeps the ensemble's
@@ -21,10 +47,11 @@ export function percentile(values, p) {
  * capped; the low end stops at 0 only because scores can't be negative.
  * @returns {{lo:number, hi:number, plusMinus:number, p10:number, p50:number, p90:number, n:number}|null}
  */
-export function likelyRange(score, memberScores) {
+export function likelyRange(score, memberScores, weights = null) {
   const n = memberScores.filter(Number.isFinite).length;
   if (n < 5 || !Number.isFinite(score)) return null;
-  const p10 = percentile(memberScores, 10), p50 = percentile(memberScores, 50), p90 = percentile(memberScores, 90);
+  const pct = (p) => (weights ? weightedPercentile(memberScores, weights, p) : percentile(memberScores, p));
+  const p10 = pct(10), p50 = pct(50), p90 = pct(90);
   const down = Math.max(0, p50 - p10), up = Math.max(0, p90 - p50);
   return { lo: Math.max(0, score - down), hi: score + up, plusMinus: (down + up) / 2, p10, p50, p90, n };
 }

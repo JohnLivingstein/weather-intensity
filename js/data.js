@@ -364,10 +364,22 @@ export function openMeteoAirQualityUrl(lat, lon, pastDays = 31) {
   });
 }
 
-/** GFS ensemble: 31 versions of the forecast, used to measure how sure it is. */
-export function openMeteoEnsembleUrl(lat, lon) {
+/**
+ * The ensemble models used for the ± ranges. Each is many slightly different
+ * runs of one forecast model; together they show how sure the forecast is.
+ * ICON and GEM don't provide gusts (their runs estimate them, see report.js).
+ */
+export const ENSEMBLE_MODELS = [
+  { key: 'gfs025', label: 'GFS', from: 'US' },
+  { key: 'ecmwf_ifs025', label: 'ECMWF', from: 'Europe' },
+  { key: 'icon_seamless', label: 'ICON', from: 'Germany' },
+  { key: 'gem_global', label: 'GEM', from: 'Canada' },
+  { key: 'ukmo_global_ensemble_20km', label: 'UKMO', from: 'UK' },
+];
+
+export function openMeteoEnsembleUrl(lat, lon, model = 'gfs025') {
   return 'https://ensemble-api.open-meteo.com/v1/ensemble?' + new URLSearchParams({
-    latitude: fix(lat), longitude: fix(lon), models: 'gfs025',
+    latitude: fix(lat), longitude: fix(lon), models: model,
     hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl',
     forecast_days: '8', temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
     timeformat: 'unixtime', timezone: 'auto',
@@ -375,7 +387,7 @@ export function openMeteoEnsembleUrl(lat, lon) {
 }
 
 const ENS_VARS = { temperature_2m: 't', relative_humidity_2m: 'rh', wind_speed_10m: 'w', wind_gusts_10m: 'g', precipitation: 'p', snowfall: 's', cloud_cover: 'c', pressure_msl: 'pr' };
-const ENS_CACHE_MS = 3 * 3600e3; // the ensemble is rerun every 6 hours
+const ENS_CACHE_MS = 6 * 3600e3; // ensembles are rerun every 6–12 hours
 
 /** Ensemble JSON → { times, members: [{ t:[], rh:[], w:[], g:[], p:[], s:[], c:[], pr:[] }] } (rounded, compact). */
 export function parseEnsemble(json) {
@@ -392,8 +404,21 @@ export function parseEnsemble(json) {
   return { times: h.time.map((s) => s * 1000), members: members.filter(Boolean) };
 }
 
-function withIndex(ens) {
-  return { ...ens, index: new Map(ens.times.map((t, i) => [t, i])) };
+/**
+ * Stored ensemble (one entry per model) → a flat list of members, each with
+ * its model, an hour → position map, and a weight of 1 / (members in its
+ * model) so every model counts equally.
+ */
+function prepareEnsemble(raw) {
+  const models = [];
+  const members = [];
+  for (const m of raw.models || []) {
+    const idx = new Map(m.times.map((t, i) => [t, i]));
+    const n = m.members.length;
+    models.push({ key: m.key, label: m.label, from: m.from, n });
+    for (const mem of m.members) members.push({ ...mem, model: m.key, idx, weight: 1 / n });
+  }
+  return { fetchedAt: raw.fetchedAt, failed: raw.failed || [], models, members };
 }
 
 /**
@@ -403,9 +428,10 @@ function withIndex(ens) {
  */
 /**
  * @param {number} [o.pastDays] how many past days to fetch for history (Open-Meteo allows up to 92).
+ * @param {{get(key):Promise, set(key, value):Promise}} [o.bigCache] async store for large data (the ensembles).
  *   The app asks for 92 when its saved history has gaps and 3 otherwise.
  */
-export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, now = Date.now(), onProgress = () => {}, pastDays = 31 }) {
+export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, bigCache = null, now = Date.now(), onProgress = () => {}, pastDays = 31 }) {
   pastDays = Math.max(2, Math.min(92, Math.round(pastDays)));
   const errors = {};
   const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null, ens: null };
@@ -474,21 +500,27 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     .then((j) => { snap.om = omSeries(j); snap.omTimeZone = j.timezone; onProgress('om-forecast'); })
     .catch((e) => { errors.om = e.message; });
 
-  // Ensemble (for the ± ranges), cached for a few hours because it's ~250 KB.
-  const ensKey = `wi-ens-v1:${lat.toFixed(1)},${lon.toFixed(1)}`;
+  // Ensembles from several models (for the ± ranges). About 1.3 MB together,
+  // so they're kept in the large cache (IndexedDB in the app) for 6 hours.
+  const ensKey = `wi-ens-v2:${lat.toFixed(1)},${lon.toFixed(1)}`;
   const ensPart = (async () => {
     let cached = null;
-    try { cached = storage && JSON.parse(storage.getItem(ensKey) || 'null'); } catch { /* ignore */ }
-    if (cached && now - cached.fetchedAt < ENS_CACHE_MS) { snap.ens = withIndex(cached); return; }
-    try {
-      const ens = { ...parseEnsemble(await getJSON(openMeteoEnsembleUrl(lat, lon))), fetchedAt: now };
-      snap.ens = withIndex(ens);
-      try { storage && storage.setItem(ensKey, JSON.stringify(ens)); } catch { /* storage full: keep in memory */ }
-      onProgress('om-ensemble');
-    } catch (e) {
-      errors.ens = e.message;
-      if (cached) snap.ens = withIndex(cached); // older ranges beat none
+    try { cached = bigCache ? await bigCache.get(ensKey) : null; } catch { /* ignore */ }
+    if (cached && now - cached.fetchedAt < ENS_CACHE_MS) { snap.ens = prepareEnsemble(cached); return; }
+    const results = await Promise.allSettled(ENSEMBLE_MODELS.map((m) =>
+      getJSON(openMeteoEnsembleUrl(lat, lon, m.key)).then((j) => ({ ...m, ...parseEnsemble(j) }))));
+    const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value)
+      .filter((m) => m.members.some((mem) => mem.t?.some((v) => v != null)));
+    const failed = results.map((r, i) => (r.status === 'rejected' ? `${ENSEMBLE_MODELS[i].label}: ${r.reason?.message}` : null)).filter(Boolean);
+    if (!ok.length) {
+      errors.ens = failed[0] || 'no ensemble model answered';
+      if (cached) snap.ens = prepareEnsemble(cached); // older ranges beat none
+      return;
     }
+    const raw = { fetchedAt: now, failed, models: ok.map((m) => ({ key: m.key, label: m.label, from: m.from, times: m.times, members: m.members })) };
+    snap.ens = prepareEnsemble(raw);
+    try { if (bigCache) await bigCache.set(ensKey, raw); } catch { /* cache full: keep in memory */ }
+    onProgress('om-ensemble');
   })();
 
   const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon, pastDays))

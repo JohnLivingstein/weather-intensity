@@ -397,10 +397,23 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 
 **How sure is the forecast? (the ± ranges)**
 
-A forecast can be confident or shaky, so the app runs the same Impact formula on the **GFS ensemble**: 31 versions of the forecast, each started from slightly different conditions, from Open-Meteo's ensemble service. Where the versions agree, the forecast is solid; where they scatter, it isn't.
+A forecast can be confident or shaky, so the app also runs the same Impact formula on **five weather models' ensembles**. Each ensemble is many versions of one model's forecast, started from slightly different conditions:
 
-- **What each version supplies:** temperature, humidity, wind, gusts, precipitation, snowfall, cloud cover and pressure. Thunder, visibility, ice, air quality, UV and alerts don't vary between versions, so they stay as in the main forecast. Versions don't say what type of precipitation falls, so each one goes by its own temperature, except freezing rain or sleet in the main forecast, which is kept.
-- **The likely range:** take the versions' 10th, 50th and 90th percentile scores and lay that spread around the app's own score:
+| Model | From | Runs |
+|---|---|---:|
+| GFS | US (NOAA) | 31 |
+| ECMWF | Europe | 51 |
+| ICON | Germany (DWD) | 40 |
+| GEM | Canada | 21 |
+| UKMO | UK (Met Office) | 18 |
+| **Total** | | **161** |
+
+Where the runs agree, the forecast is solid; where they scatter, it isn't. All five come from Open-Meteo's free ensemble service.
+
+- **Each model counts equally**, however many runs it has: every run is weighted 1 ÷ (that model's run count). Otherwise ECMWF's 51 runs would outvote UKMO's 18.
+- **What each run supplies:** temperature, humidity, wind, gusts, precipitation, snowfall, cloud cover and pressure. Thunder, visibility, ice, air quality, UV and alerts don't vary between runs, so they stay as in the main forecast. Runs don't say what type of precipitation falls, so each one goes by its own temperature, except freezing rain or sleet in the main forecast, which is kept.
+- **Gusts for ICON and GEM**, which don't provide them: each run's gusts are its own wind times the main forecast's gust factor for that hour (gust ÷ wind, kept between 1 and 2.5).
+- **The likely range:** take the runs' weighted 10th, 50th and 90th percentile scores and lay that spread around the app's own score:
 
   ```
   likely low  = score − (p50 − p10)        (never below 0)
@@ -409,9 +422,10 @@ A forecast can be confident or shaky, so the app runs the same Impact formula on
   ```
 
   The range always contains the number shown. It stays lopsided when the forecast is, e.g. "probably 45, but a lot more snow is possible".
-- **A day's ± (on its tile and in its panel)** uses each version's own worst hour that day. It therefore includes uncertainty about *when* the worst hour comes, and can be wider than the range for any one hour.
-- **The day panel** also names the factor the versions disagree about most at the day's peak, e.g. "precipitation: 0–16 points".
-- The ensemble is downloaded at most every 3 hours (about 250 KB). "Now" has no range, because it is observed.
+- **A day's ± (on its tile and in its panel)** uses each run's own worst hour that day. It therefore includes uncertainty about *when* the worst hour comes, and can be wider than the range for any one hour.
+- **The day panel** names the factor the runs disagree about most at the day's peak, and shows **what each model says**: the median of that model's own runs' worst hour that day, e.g. "GEM 35 · UKMO 34 · ICON 19 · GFS 18 · ECMWF 16". When the models split like that, the day is genuinely uncertain.
+- **The main number doesn't come from the ensembles.** It comes from the NWS forecast, which is itself built by blending many models (the National Blend of Models), with Open-Meteo's best-match model filling gaps. The ensembles only measure how sure that number is.
+- **Download:** the ensembles are about 1.3 MB, so they're downloaded at most every 6 hours and kept in the browser's larger storage (IndexedDB). "Now" has no range, because it is observed.
 
 **History: every day's peak and low**
 
@@ -449,7 +463,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Two different datasets.** "Normal" comes from the ERA5 reanalysis, a smoothed 9–31 km model of the past, while "now" comes from a station or the NWS forecast. Reanalysis gusts in particular run higher than station gusts on calm days. This can add a few Anomaly points, read as "calmer than normal", on quiet days.
 - **Precipitation rate** comes from NWS forecast blocks unless a station is reporting precipitation, so a passing shower can be smoothed out.
 - **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
-- **The ± ranges only reflect what the ensemble varies.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 31 versions; uncertainty in thunder, visibility, ice and air quality is not counted. The GFS ensemble can also be over- or under-confident.
+- **The ± ranges only reflect what the ensembles vary.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 161 runs; uncertainty in thunder, visibility, ice and air quality is not counted. Ensembles can also be over- or under-confident. Using five models reduces, but doesn't remove, that risk.
 - **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 72 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

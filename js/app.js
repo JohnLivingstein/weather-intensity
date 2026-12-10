@@ -77,7 +77,7 @@ async function refresh() {
     const pastDays = pastDaysNeeded(pos.lat, pos.lon);
     if (pastDays > 3) setStatus('Fetching weather and filling in past days…');
     const snap = await loadSnapshot({
-      lat: pos.lat, lon: pos.lon, getJSON: makeGetJSON(), storage: safeStorage(), pastDays,
+      lat: pos.lat, lon: pos.lon, getJSON: makeGetJSON(), storage: safeStorage(), bigCache, pastDays,
       onProgress: (step) => {
         if (step === 'climo-year') setStatus(`Building 30-year normals… ${++done}/30`);
       },
@@ -108,6 +108,34 @@ async function refresh() {
     document.body.classList.remove('loading');
   }
 }
+
+/**
+ * A small async key–value store in IndexedDB, for data too big for
+ * localStorage (the ~1.3 MB of ensemble forecasts). Falls back to nothing.
+ */
+const bigCache = (() => {
+  if (typeof indexedDB === 'undefined') return null;
+  let dbp = null;
+  const open = () => (dbp ||= new Promise((res, rej) => {
+    const r = indexedDB.open('weather-intensity', 1);
+    r.onupgradeneeded = () => r.result.createObjectStore('kv');
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  }));
+  const run = async (mode, fn) => {
+    const db = await open();
+    return new Promise((res, rej) => {
+      const tx = db.transaction('kv', mode);
+      const req = fn(tx.objectStore('kv'));
+      tx.oncomplete = () => res(req.result);
+      tx.onerror = () => rej(tx.error);
+    });
+  };
+  return {
+    get: (k) => run('readonly', (st) => st.get(k)).catch(() => null),
+    set: (k, v) => run('readwrite', (st) => st.put(v, k)).catch(() => {}),
+  };
+})();
 
 function safeStorage() {
   try { localStorage.setItem('wi-test', '1'); localStorage.removeItem('wi-test'); return localStorage; } catch { return null; }
@@ -448,9 +476,15 @@ function renderDayDetail(g, items, r) {
     const why = dayInfo.driver
       ? ` They disagree most about ${lowerFirst(dayInfo.driver.label)}: ${fmt(dayInfo.driver.lo, 0)}–${fmt(dayInfo.driver.hi, 0)} points.`
       : '';
+    const runs = rg.models > 1 ? `${rg.members} forecast runs from ${rg.models} models (each model counted equally)` : `${rg.members} forecast runs`;
     panel.append(h('p', { class: 'day-range' },
       h('strong', {}, `Likely ${shown(rg.lo)}–${shown(rg.hi)} (±${Math.round(rg.pm)}). `),
-      `That's the middle 80% of ${rg.members} forecast runs, laid around this score.${why}`));
+      `That's the middle 80% of ${runs}, laid around this score.${why}`));
+    if (dayInfo.models?.length > 1) {
+      panel.append(h('p', { class: 'day-models' }, h('strong', {}, 'What each model says: '),
+        dayInfo.models.map((m) => `${m.label} ${shown(m.median)}`).join(' · '),
+        h('span', { class: 'muted' }, ' (each model\'s typical worst hour that day)')));
+    }
   }
 
   if (detail && detail.factors) {
@@ -1154,6 +1188,8 @@ function wireFullscreen() {
 
 function init() {
   initVersion();
+  // The ensemble cache moved to IndexedDB; free the old localStorage copy.
+  try { Object.keys(localStorage).filter((k) => k.startsWith('wi-ens-v1:')).forEach((k) => localStorage.removeItem(k)); } catch { /* ignore */ }
   // Ask the browser to keep this app's saved data (history) instead of clearing it when space runs low.
   navigator.storage?.persist?.().catch(() => {});
   renderLegend();

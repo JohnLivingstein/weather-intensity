@@ -35,3 +35,28 @@ test('dew point from humidity inverts the app\'s humidity formula', () => {
     assert.ok(Math.abs(dewPointFromRh(t, rhFromDewPoint(t, td)) - td) < 1e-6);
   }
 });
+
+test('weighted percentile: each model counts equally, however many runs it has', async () => {
+  const { weightedPercentile } = await import('../js/uncertainty.js');
+  // model A: 50 runs all saying 10; model B: 5 runs all saying 50
+  const values = [...Array(50).fill(10), ...Array(5).fill(50)];
+  const equalModels = [...Array(50).fill(1 / 50), ...Array(5).fill(1 / 5)];
+  assert.equal(percentile(values, 50), 10, 'unweighted, the big model outvotes the small one');
+  assert.equal(weightedPercentile(values, equalModels, 10), 10);
+  assert.equal(weightedPercentile(values, equalModels, 90), 50);
+  const mid = weightedPercentile(values, equalModels, 50);
+  assert.ok(mid > 10 && mid < 50, `weighted median sits between the two models (${mid})`);
+  // equal weights behave like an ordinary percentile at the ends and middle
+  assert.equal(weightedPercentile([1, 2, 3, 4, 5], null, 50), 3);
+  assert.equal(weightedPercentile([5], null, 90), 5);
+  assert.equal(weightedPercentile([], null, 50), null);
+});
+
+test('likely range uses the model weights when given', () => {
+  const values = [...Array(50).fill(10), ...Array(5).fill(50)];
+  const weights = [...Array(50).fill(1 / 50), ...Array(5).fill(1 / 5)];
+  const plain = likelyRange(20, values);
+  const weighted = likelyRange(20, values, weights);
+  assert.equal(plain.hi, 20, 'unweighted: the 5 high runs are outvoted, no upside');
+  assert.ok(weighted.hi > 20, 'weighted: the second model\'s higher view widens the range');
+});

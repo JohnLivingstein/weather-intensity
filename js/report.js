@@ -4,7 +4,7 @@
 // engine for now and for each of the next 24 hours, and explains gaps.
 
 import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, NO_CLIMATOLOGY, IMPACT_FACTORS } from './scoring.js';
-import { likelyRange, percentile, dewPointFromRh } from './uncertainty.js';
+import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
   omSumBetween, pressureChange3h, precipTypeFromWmo, localParts,
@@ -21,7 +21,7 @@ const AQ = 'Open-Meteo air quality';
 export const SOURCE_NAMES = {
   nws: 'NWS location lookup', grid: 'NWS forecast grid', obs: 'NWS station observation',
   alerts: 'NWS alerts', om: 'Open-Meteo forecast', aq: 'Open-Meteo air quality', climo: 'Open-Meteo 30-year archive',
-  ens: 'Open-Meteo ensemble (31 GFS runs)',
+  ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
 };
 export const HISTORY_DAYS = 30;
 
@@ -262,20 +262,25 @@ function errorFor(snap, sources) {
  * the weather the members disagree about.
  */
 function memberConditions(snap, det, m, t) {
-  const e = snap.ens;
-  const i = e.index.get(t);
+  const idx = m.idx;
+  const i = idx.get(t);
   if (i === undefined || m.t?.[i] == null) return null;
   const T = m.t[i], RH = m.rh?.[i], W = m.w?.[i];
   let G = m.g?.[i];
+  if (G == null && W != null) {
+    // Models without gusts (ICON, GEM): the member's wind × the main forecast's gust factor for this hour.
+    const factor = det.windMph >= 3 && det.gustMph != null ? Math.min(2.5, Math.max(1, det.gustMph / det.windMph)) : 1.5;
+    G = W * factor;
+  }
   if (G != null && W != null && G < W) G = W;
-  const jEnd = e.index.get(t + HOUR);          // precipitation is for the hour ending at the stamp
+  const jEnd = idx.get(t + HOUR);              // precipitation is for the hour ending at the stamp
   const rate = jEnd !== undefined ? m.p?.[jEnd] : null;
   let snow = 0, n = 0;
   for (let k = -5; k <= 6; k++) {               // 12-h window [t−6h, t+6h)
-    const j = e.index.get(t + k * HOUR);
+    const j = idx.get(t + k * HOUR);
     if (j !== undefined && m.s?.[j] != null) { snow += m.s[j]; n++; }
   }
-  const j3 = e.index.get(t - 3 * HOUR);
+  const j3 = idx.get(t - 3 * HOUR);
   const dp = j3 !== undefined && m.pr?.[i] != null && m.pr?.[j3] != null ? m.pr[i] - m.pr[j3] : det.pressureChange3hMb;
   // Members don't say what type falls: keep icy types from the main forecast, otherwise go by the member's temperature.
   const icy = (det.precipTypes || []).filter((x) => x === 'freezingRain' || x === 'sleet');
@@ -306,13 +311,14 @@ function mostUncertainFactor(snap, det, t) {
     const c = memberConditions(snap, det, m, t);
     if (!c) continue;
     for (const f of computeImpact(c, { at: t }).factors) {
-      if (!byKey.has(f.key)) byKey.set(f.key, { label: f.label, pts: [] });
+      if (!byKey.has(f.key)) byKey.set(f.key, { label: f.label, pts: [], w: [] });
       byKey.get(f.key).pts.push(f.points);
+      byKey.get(f.key).w.push(m.weight);
     }
   }
   let best = null;
-  for (const [key, { label, pts }] of byKey) {
-    const lo = percentile(pts, 10), hi = percentile(pts, 90);
+  for (const [key, { label, pts, w }] of byKey) {
+    const lo = weightedPercentile(pts, w, 10), hi = weightedPercentile(pts, w, 90);
     if (hi - lo >= 1 && (!best || hi - lo > best.hi - best.lo)) best = { key, label, lo, hi };
   }
   return best;
@@ -429,7 +435,7 @@ export function buildReport(snap, now = Date.now()) {
     const r = computeImpact(fc.conditions, { at: t });
     const ms = memberScores(snap, fc.conditions, t);
     membersByHour.push(ms);
-    const range = ms ? likelyRange(r.score, ms) : null;
+    const range = ms ? likelyRange(r.score, ms, snap.ens.members.map((m) => m.weight)) : null;
     const top = r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
       .map((f) => ({ key: f.key, label: f.label, points: f.points }));
     const lp2 = localParts(t, tz);
@@ -450,18 +456,25 @@ export function buildReport(snap, now = Date.now()) {
   // Full breakdown of each day's peak hour, so the app can explain the day's score.
   const days = [...dayPeak.entries()].map(([day, { t, r, fc, hours }]) => {
     // Uncertainty of the day's peak: each member's own worst hour that day.
-    let range = null, driver = null;
+    let range = null, driver = null, models = null;
     if (snap.ens) {
       const peaks = snap.ens.members.map((_, j) => Math.max(...hours.map((h) => membersByHour[h]?.[j]).filter(Number.isFinite)));
-      range = likelyRange(r.score, peaks.filter(Number.isFinite));
+      const weights = snap.ens.members.map((m) => m.weight);
+      range = likelyRange(r.score, peaks.map((v) => (Number.isFinite(v) ? v : NaN)), weights);
       driver = mostUncertainFactor(snap, fc.conditions, t);
+      // What each model says: the median of its own members' worst hour that day.
+      models = snap.ens.models.map((md) => {
+        const own = peaks.filter((v, j) => snap.ens.members[j].model === md.key && Number.isFinite(v));
+        return own.length ? { key: md.key, label: md.label, from: md.from, median: weightedPercentile(own, null, 50), n: own.length } : null;
+      }).filter(Boolean).sort((a, b) => b.median - a.median);
     }
     return {
       day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { floor: r.floor.floor, level: r.floor.level, event: r.floor.alert.event } : null,
       factors: r.factors.map((f) => slimFactor(f, fc.src, (key) => forecastGapReason(snap, key))),
-      ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n } } : {}),
+      ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n, models: snap.ens.models.length } } : {}),
       ...(driver ? { driver } : {}),
+      ...(models && models.length ? { models } : {}),
     };
   });
 
