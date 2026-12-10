@@ -66,7 +66,7 @@ export function feelsLikeF(tF, rh, windMph) {
 /* ------------------------------------------------------------------ */
 
 // Multiplier = 0.30 in/hr ÷ (the liquid-equivalent rate at which that type is
-// as dangerous as 0.30 in/hr of heavy rain). See METHODOLOGY.md §3.2.
+// as dangerous as 0.30 in/hr of heavy rain). See METHODOLOGY.md §2.4.
 // Hail is scored as rain: most of the water in a hailstorm is rain, and the
 // storm itself is captured by the thunder and gust factors and NWS warnings.
 export const PRECIP_TYPES = {
@@ -247,6 +247,62 @@ export const IMPACT_FACTORS = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* Combination bonuses ("worse together")                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Hazards that make each other worse. Each bonus is
+ *   points = weight × s_A × s_B
+ * using the same 0-at-onset, 1-at-severe scales as the factors. It is 0
+ * unless both hazards are present, has no cap, and with either side held
+ * fixed it is still a straight line in the other (double one excess, double
+ * the bonus). When both rise together it grows faster than a straight line.
+ * The 13 single factors still add to 100 at their severe benchmarks; the
+ * bonuses come on top of that. See METHODOLOGY.md §2.6.
+ */
+export const COMBINATIONS = [
+  {
+    key: 'blowingSnow', label: 'Blowing snow (gusts × snow)', weight: 10, aName: 'gusts', bName: 'snow',
+    why: 'wind lifts falling and fresh snow into whiteouts and drifts',
+    parts: (x) => [x.gust, x.snowRate == null && x.newSnow == null ? null : (x.snowRate ?? 0) + (x.newSnow ?? 0)],
+  },
+  {
+    key: 'iceWind', label: 'Ice + wind (gusts × ice)', weight: 6, aName: 'gusts', bName: 'ice',
+    why: 'ice-loaded trees and power lines break in wind',
+    parts: (x) => [x.gust, x.ice],
+  },
+  {
+    key: 'stormWind', label: 'Storm winds (gusts × thunder)', weight: 6, aName: 'gusts', bName: 'thunder',
+    why: 'thunderstorms bring sudden damaging gusts',
+    parts: (x) => [x.gust, x.thunder],
+  },
+  {
+    key: 'flashFlood', label: 'Flash flooding (heavy rain × thunder)', weight: 4, aName: 'rain', bName: 'thunder',
+    why: 'downpours in thunderstorms flood roads quickly',
+    parts: (x) => [x.rainRate, x.thunder],
+  },
+];
+
+/**
+ * The scaled inputs the bonuses use. Snow and rain rates are measured on their
+ * own (snow at the snow multiplier, rain at 1), so a rain/snow mix counts its
+ * snow for blowing snow and its rain for flooding.
+ */
+function comboInputs(c, byKey) {
+  const s = (k) => (byKey[k] && !byKey[k].missing ? byKey[k].s : null);
+  const rate = c.precipRateIn == null ? null : Math.max(0, c.precipRateIn);
+  const types = c.precipTypes || [];
+  const fallback = rate > 0 && !types.length ? inferPrecipType(c.tempF) : null;
+  const snowing = types.includes('snow') || fallback === 'snow';
+  const raining = types.includes('rain') || fallback === 'rain';
+  return {
+    gust: s('gust'), ice: s('ice'), thunder: s('thunder'), newSnow: s('snow'),
+    snowRate: rate == null ? null : snowing ? (rate * PRECIP_TYPES.snow.multiplier) / PRECIP_REFERENCE_IN_HR : 0,
+    rainRate: rate == null ? null : raining ? rate / PRECIP_REFERENCE_IN_HR : 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* NWS alert floors                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -349,6 +405,24 @@ export function computeImpact(c, opts = {}) {
       display: m.display, scaleNote: m.scaleNote, precipType: m.precipType, multiplier: m.multiplier,
     };
   });
+  // Combination bonuses on top of the single factors.
+  const byKey = Object.fromEntries(factors.map((f) => [f.key, f]));
+  const x = comboInputs(c, byKey);
+  for (const k of COMBINATIONS) {
+    const [a, b] = k.parts(x);
+    const base = { key: k.key, label: k.label, weight: k.weight, unit: '', combo: true };
+    if (a == null || b == null) {
+      factors.push({ ...base, missing: true, s: 0, points: 0, reason: `Needs both ${k.aName} and ${k.bName}.` });
+      continue;
+    }
+    const prod = a * b;
+    factors.push({
+      ...base, missing: false, a, b, s: prod, points: k.weight * prod,
+      display: `${k.aName} ${fmt(a, 2)} × ${k.bName} ${fmt(b, 2)}`,
+      scaleNote: `bonus = ${k.weight} × ${k.aName} × ${k.bName}, because ${k.why}`,
+    });
+  }
+
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
   const floor = alertFloorAt(c.alerts, opts.at ?? null);
   const score = Math.max(raw, floor.floor);
@@ -357,7 +431,8 @@ export function computeImpact(c, opts = {}) {
     floor: floor.floor > 0 ? floor : null,
     floorApplied: floor.floor > raw,
     factors,
-    missing: factors.filter((f) => f.missing).map((f) => f.key),
+    // Single factors with no data. (A bonus is only "missing" because one of these is.)
+    missing: factors.filter((f) => f.missing && !f.combo).map((f) => f.key),
   };
 }
 

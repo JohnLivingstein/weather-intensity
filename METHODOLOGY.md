@@ -4,10 +4,13 @@ The app shows two numbers:
 
 | Score | Question it answers | 0 means | 100 means |
 |---|---|---|---|
-| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | Every weather factor is sitting at its "clearly severe" benchmark at the same time |
+| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | All 13 weather factors sitting at their "clearly severe" benchmarks at the same time (combination bonuses come on top) |
 | **Anomaly Score** | How unusual is this for here, at this time of year? | Exactly normal for this place, date and hour | On average, conditions are 3 standard deviations from normal |
 
-Both scores are linear and have no upper limit. Each one starts at 0 and rises in a straight line as conditions get worse. Nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh. A storm twice as far past the benchmark scores twice as many points.
+Neither score has an upper limit, and nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh.
+
+- **Every single factor is linear.** It starts at 0 and rises in a straight line as conditions get worse. A factor twice as far past its benchmark scores twice as many points.
+- **Combination bonuses (§2.6)** add extra points when two hazards hit at once, such as wind with snow. Each bonus multiplies the two factors, so it is still a straight line in either one while the other holds steady. When both worsen together, it grows faster than a straight line, which is the point.
 
 All the formulas, onsets, references and weights below are exactly what the code uses (`js/scoring.js`). The worked examples were printed by the real engine (`node scripts/examples.mjs`).
 
@@ -37,11 +40,11 @@ The tiers above 100 get wider as they go up (50, 50, 100, then 200 points), so e
 
 | Band | Example | Anomaly equivalent |
 |---|---|---|
-| Extreme | The 1978 Great Lakes blizzard, about 123 | Conditions averaging 3σ from normal |
-| Violent | | 4.5σ |
-| Destructive | A Category 4 hurricane eyewall, about 253 | 6σ |
+| Extreme | A blizzard with 50 mph gusts and 1.5 in/hr of snow, about 119 | Conditions averaging 3σ from normal |
+| Violent | The 1978 Great Lakes blizzard, about 197 | 4.5σ |
+| Destructive | A Category 4 hurricane eyewall, about 275 | 6σ |
 | Catastrophic | | 9σ |
-| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,020 | 15σ |
+| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,105 | 15σ |
 
 The top band, Apocalyptic, is open-ended. In the app it is drawn with red hazard stripes, so it never depends on color alone.
 
@@ -72,10 +75,12 @@ For "lower is worse" factors (visibility), the reference is smaller than the ons
 ### 2.2 Adding the factors up
 
 ```
-Impact = Σ  w_i · s_i          (the weights w_i add up to 100)
+Impact = Σ  w_i · s_i   +   Σ  c_k · s_a · s_b
+         (13 factors,       (4 combination bonuses, §2.6)
+          weights add to 100)
 ```
 
-Each factor therefore contributes `w_i × s_i` **points**. Those points are what you see when you tap the score for the breakdown.
+Each factor contributes `w_i × s_i` **points**, and each bonus `c_k × s_a × s_b`. Those points are what you see when you tap the score for the breakdown.
 
 ### 2.3 Factors, onsets, references, weights
 
@@ -140,7 +145,37 @@ Impact shown = max( Σ w_i · s_i ,  highest floor in effect )
 - Statements (e.g. Special Weather Statement) and alerts that are not about the weather (e.g. Child Abduction Emergency) have no floor.
 - When a floor is what sets the number, the app says so and still shows the weather-only score.
 
-### 2.6 Why these weights (and the two changes I made)
+### 2.6 Combination bonuses: hazards that are worse together
+
+Some hazards make each other worse. Wind with snow makes blowing snow and whiteouts. Wind with ice brings down ice-loaded trees and power lines. Adding their points separately understates that, so four pairs get a bonus:
+
+```
+bonus = c × s_a × s_b
+```
+
+`s_a` and `s_b` are the same scales the two factors already use: 0 at onset, 1 at severe, no cap.
+
+| Bonus | s_a | s_b | c | Why |
+|---|---|---|---:|---|
+| Blowing snow | Wind gusts | Snow: falling rate (at the snow multiplier) + new snow in 12 h | 10 | Wind lifts falling and fresh snow into whiteouts and drifts |
+| Ice + wind | Wind gusts | Ice accretion (12 h) | 6 | Ice-loaded trees and power lines break in wind |
+| Storm winds | Wind gusts | Thunder chance | 6 | Thunderstorms bring sudden damaging gusts |
+| Flash flooding | Rain rate (rain only, ÷ 0.30 in/hr) | Thunder chance | 4 | Downpours in thunderstorms flood roads quickly |
+
+How the bonuses behave:
+
+- **Zero unless both hazards are present.** Wind alone, or snow alone, gets no bonus.
+- **Linear in each factor while the other holds steady.** Double the gust excess at a fixed snowfall and the blowing-snow bonus doubles. The unit tests check this.
+- **Faster than a straight line when both worsen together.** With both at 1 (severe), a bonus is worth c points. With both at 2, it is worth 4c. That compounding is the "worse together" effect.
+- **No cap**, same as everything else.
+- **Mixed precipitation:** a rain/snow mix counts its snow toward blowing snow and its rain toward flash flooding.
+- **The 13 single factors still add up to 100 at their benchmarks.** The bonuses are extra points on top.
+
+Some combinations were already built in before the bonuses: wind chill (wind × cold), heat index (heat × humidity), and the freezing-rain multiplier (precipitation × temperature).
+
+This is a deliberate change from the original "everything adds in a straight line" design, made on request: a blizzard should be worse than its wind and snow added up.
+
+### 2.7 Why these weights (and the two changes I made)
 
 I kept your starting weights for every factor group:
 
@@ -165,7 +200,7 @@ Two changes:
 
 I also tried moving weight from sky cover to visibility (12 / 1 instead of 10 / 3). It moved the blizzard example by about 0.1 points, so I kept your weights. The precipitation multipliers (§2.4) were the right lever for making single hazards count.
 
-### 2.7 Physical limits (not caps)
+### 2.8 Physical limits (not caps)
 
 A few inputs cannot physically go past a certain point, so their factor can only go so high:
 
@@ -265,7 +300,9 @@ Each example lists only the factors that scored. Every other factor was below it
 | New snow (12 h) | 10 in | 0 → 6 | 1.667 | 2 | **3.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −4.0 mb | 1 → 6 | 0.600 | 2 | **1.2** |
-| **Impact Score** | | | | | **77.6 — Severe** (no alert needed; a Blizzard Warning would not change it, since 77.6 > 75) |
+| *13 factors* | | | | | *77.6* |
+| **Blowing snow bonus** | gusts 0.581 × snow (1.600 + 1.667) | 10 × gusts × snow | 0.581 × 3.267 = 1.899 | 10 | **+19.0** |
+| **Impact Score** | | | | | **96.6 — Severe** (no alert needed; a Blizzard Warning would not change it, since 96.6 > 75) |
 
 #### C. Light freezing rain, otherwise calm: 31 °F, wind 3 mph, 0.04 in/hr freezing rain
 
@@ -295,9 +332,12 @@ The same 0.04 in/hr falling as plain rain at 34 °F scores 15.7 (Calm).
 | New snow (12 h) | 16 in | 0 → 6 | **2.667** | 2 | **5.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −7.0 mb | 1 → 6 | **1.200** | 2 | **2.4** |
-| **Impact Score** | | | | | **123.3 — Extreme** |
+| *13 factors* | | | | | *123.3* |
+| **Blowing snow bonus** | gusts 1.279 × snow (3.000 + 2.667) | 10 × gusts × snow | **7.248** | 10 | **+72.5** |
+| **Storm winds bonus** | gusts 1.279 × thunder 0.083 | 6 × gusts × thunder | 0.107 | 6 | **+0.6** |
+| **Impact Score** | | | | | **196.5 — Violent** |
 
-Five factors are past their severe reference (s > 1). A linear, uncapped scale lets the score keep counting them, which is how it gets past 100. A Category 4 hurricane eyewall in the test suite scores about **253**.
+The 13 factors alone reach 123, because five of them are past their severe reference (s > 1) and an uncapped scale keeps counting them. Hurricane-force gusts on top of about 2 in/hr of snow plus 16 in of new snow make a near-total whiteout. The blowing-snow bonus multiplies those, adding 72 points. A Category 4 hurricane eyewall in the test suite scores about **275**, including 21 points of storm-wind and flash-flood bonuses.
 
 #### E. Anomaly: a warm, windy, wet December afternoon in mid-Michigan
 
@@ -375,4 +415,5 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 - **Two different datasets.** "Normal" comes from the ERA5 reanalysis, a smoothed 9–31 km model of the past, while "now" comes from a station or the NWS forecast. Reanalysis gusts in particular run higher than station gusts on calm days. This can add a few Anomaly points, read as "calmer than normal", on quiet days.
 - **Precipitation rate** comes from NWS forecast blocks unless a station is reporting precipitation, so a passing shower can be smoothed out.
 - **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
+- **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 72 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

@@ -208,7 +208,7 @@ function renderImpact(r) {
     factors: imp.factors, raw: imp.raw,
     floor: imp.floorApplied ? { floor: imp.floor.floor, event: imp.floor.alert.event } : null,
   });
-  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset). Weights add to 100; nothing is capped.'));
+  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset); the 13 weights add to 100. A bonus = its weight × the two factors\' scales multiplied. Nothing is capped.'));
 }
 
 /**
@@ -217,20 +217,22 @@ function renderImpact(r) {
  * weather total and any alert floor.
  */
 function appendBreakdown(container, { factors, raw, floor, heading = 'Points by factor' }) {
-  const scored = factors.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
-  const zero = factors.filter((f) => !f.missing && f.points === 0);
-  const missing = factors.filter((f) => f.missing);
-  const maxPts = Math.max(1, ...scored.map((f) => f.points));
+  const singles = factors.filter((f) => !f.combo);
+  const combos = factors.filter((f) => f.combo && !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
+  const scored = singles.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
+  const zero = singles.filter((f) => !f.missing && f.points === 0);
+  const missing = singles.filter((f) => f.missing);
+  const maxPts = Math.max(1, ...scored.map((f) => f.points), ...combos.map((f) => f.points));
+  const row = (f) => h('li', { class: f.combo ? 'row combo' : 'row' },
+    h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label),
+      h('span', { class: 'row-pts' }, `${f.combo ? '+' : ''}${fmt(f.points, 1)}`, h('small', {}, f.combo ? ` / ${f.weight} if both severe` : ` / ${f.weight} at severe`))),
+    h('div', { class: 'row-val' }, f.combo ? `${f.display} · ${f.scaleNote}` : `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
+    h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
+    f.source ? h('div', { class: 'row-src' }, `Source: ${f.source}`) : null,
+  );
   container.append(h('h3', {}, heading));
   const ul = h('ul', { class: 'rows' });
-  for (const f of scored) {
-    ul.append(h('li', { class: 'row' },
-      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1), h('small', {}, ` / ${f.weight} at severe`))),
-      h('div', { class: 'row-val' }, `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
-      h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
-      f.source ? h('div', { class: 'row-src' }, `Source: ${f.source}`) : null,
-    ));
-  }
+  for (const f of scored) ul.append(row(f));
   for (const f of missing) {
     ul.append(h('li', { class: 'row missing' },
       h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing')),
@@ -240,6 +242,13 @@ function appendBreakdown(container, { factors, raw, floor, heading = 'Points by 
   container.append(ul);
   if (zero.length) {
     container.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${lowerFirst(f.display)}`).join(' · ')}`));
+  }
+  // Combination bonuses: extra points when two hazards happen together.
+  container.append(h('h3', { class: 'combo-head' }, 'Worse together'));
+  if (combos.length) {
+    container.append(h('ul', { class: 'rows' }, combos.map(row)));
+  } else {
+    container.append(h('div', { class: 'zero-list' }, 'No combination bonus right now. Bonuses need two hazards at once: gusts + snow, gusts + ice, gusts + thunder, or heavy rain + thunder.'));
   }
   container.append(h('div', { class: 'sum' }, h('span', {}, 'Weather total'), h('span', {}, fmt(raw, 1))));
   if (floor && floor.floor > raw) container.append(h('div', { class: 'sum' }, h('span', {}, `Alert floor (${floor.event})`), h('span', {}, String(floor.floor))));
@@ -448,7 +457,7 @@ function renderData(r) {
   }
   const miss = $('missing');
   miss.textContent = '';
-  const m = r.impact.factors.filter((f) => f.missing);
+  const m = r.impact.factors.filter((f) => f.missing && !f.combo);
   if (m.length) {
     miss.append(h('p', {}, h('strong', {}, 'Missing right now: '), m.map((f) => f.label).join(', '), '. These count as 0 until data returns.'));
   } else {

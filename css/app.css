@@ -204,6 +204,8 @@ button { font: inherit; color: inherit; }
 .row-bar { height: 6px; border-radius: 3px; background: var(--track); margin-top: 6px; overflow: hidden; }
 .row-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--text); }
 .row.missing .row-name { color: var(--text-3); }
+.combo-head { margin-top: 14px !important; }
+.row.combo .row-bar > span { background: repeating-linear-gradient(135deg, var(--text) 0 5px, var(--text-3) 5px 8px); }
 .row.missing .row-pts { color: var(--bad); font-size: 14px; }
 .zero-list { color: var(--text-3); font-size: 14px; margin-top: 8px; }
 .sum { display: flex; justify-content: space-between; font-weight: 800; padding-top: 10px; border-top: 2px solid var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; }

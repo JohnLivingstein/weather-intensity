@@ -250,7 +250,7 @@ export function buildReport(snap, now = Date.now()) {
   const impact = computeImpact(cur.conditions, { at: now });
   for (const f of impact.factors) {
     f.source = sourceFor(f, cur.src);
-    if (f.missing) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
+    if (f.missing && !f.combo) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
   }
 
   // Anomaly
@@ -298,7 +298,7 @@ export function buildReport(snap, now = Date.now()) {
     factors: r.factors.map((f) => ({
       ...f,
       source: f.missing ? null : sourceFor(f, fc.src),
-      reason: f.missing ? forecastGapReason(snap, f.key) : undefined,
+      reason: f.missing ? (f.combo ? f.reason : forecastGapReason(snap, f.key)) : undefined,
     })),
   }));
 

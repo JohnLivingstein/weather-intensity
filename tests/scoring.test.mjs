@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeImpact, computeAnomaly, IMPACT_FACTORS, ANOMALY_FACTORS, ALERT_FLOORS,
-  linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor,
+  linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor, COMBINATIONS,
 } from '../js/scoring.js';
 import { SCENARIOS } from './scenarios.mjs';
 
@@ -30,7 +30,7 @@ test('a 10°F blizzard with 40 mph gusts scores high (Severe, 70+) with no alert
 test('a historic storm scores well above 100', () => {
   const blizzard78 = impact('historicBlizzard');
   assert.ok(blizzard78.score >= 115, `1978 blizzard scored ${blizzard78.score}`);
-  assert.equal(blizzard78.band.label, 'Extreme');
+  assert.ok(blizzard78.score >= 100 && bandFor(blizzard78.score).min >= 100, 'in a tier above Severe');
   const hurricane = impact('hurricane');
   assert.ok(hurricane.score >= 200, `hurricane scored ${hurricane.score}`);
 });
@@ -184,6 +184,62 @@ test('bands: Calm, Noticeable, Rough, Severe, Extreme, then Violent, Destructive
 });
 
 test('the sample storms land in the new upper tiers', () => {
-  assert.equal(impact('historicBlizzard').band.label, 'Extreme');   // ~123
+  assert.equal(impact('historicBlizzard').band.label, 'Violent');   // ~197 with the blowing-snow bonus
   assert.equal(impact('hurricane').band.label, 'Destructive');      // ~253
+});
+
+/* ---------------- Combination bonuses ("worse together") ---------------- */
+
+const combo = (r, key) => r.factors.find((f) => f.key === key);
+const singlesTotal = (r) => r.factors.filter((f) => !f.combo).reduce((t, f) => t + f.points, 0);
+
+test('combination bonuses: none when only one of the two hazards is present', () => {
+  const windOnly = computeImpact({ ...CALM, gustMph: 50, windMph: 35 });
+  const snowOnly = computeImpact({ ...CALM, precipRateIn: 0.08, precipTypes: ['snow'], snow12hIn: 8 });
+  for (const r of [windOnly, snowOnly]) {
+    for (const k of COMBINATIONS) assert.equal(combo(r, k.key).points, 0, k.key);
+    assert.ok(Math.abs(r.score - singlesTotal(r)) < 1e-9);
+  }
+});
+
+test('combination bonuses: wind and snow together score more than wind + snow apart', () => {
+  const wind = { gustMph: 40, windMph: 30 };
+  const snow = { precipRateIn: 0.08, precipTypes: ['snow'], snow12hIn: 10 };
+  const apart = computeImpact({ ...CALM, ...wind }).score + computeImpact({ ...CALM, ...snow }).score;
+  const together = computeImpact({ ...CALM, ...wind, ...snow });
+  const bonus = combo(together, 'blowingSnow');
+  assert.ok(bonus.points > 0);
+  assert.ok(Math.abs(together.score - (apart + bonus.points)) < 1e-9, 'together = apart + the bonus');
+  // bonus = weight × s_gust × (s_snowfall + s_new_snow)
+  const sGust = (40 - 15) / (58 - 15), sSnow = (0.08 * 6) / 0.30 + 10 / 6;
+  assert.ok(Math.abs(bonus.points - 10 * sGust * sSnow) < 1e-9);
+});
+
+test('combination bonuses stay linear in each hazard when the other is held fixed', () => {
+  const base = { ...CALM, precipRateIn: 0.05, precipTypes: ['snow'] };
+  const g = (excess) => combo(computeImpact({ ...base, gustMph: 15 + excess }), 'blowingSnow').points;
+  assert.ok(Math.abs(g(20) - 2 * g(10)) < 1e-9, 'double the gust excess, double the bonus');
+  const r = (rate) => combo(computeImpact({ ...CALM, gustMph: 45, precipRateIn: rate, precipTypes: ['snow'] }), 'blowingSnow').points;
+  assert.ok(Math.abs(r(0.1) - 2 * r(0.05)) < 1e-9, 'double the snowfall rate, double the bonus');
+  // and no cap: far past both benchmarks it keeps growing
+  assert.ok(g(43 * 5) > 10 * 5, 'gusts 5× past severe with steady snow: bonus well past its weight');
+});
+
+test('combination bonuses: each pair is wired to the right hazards', () => {
+  const ice = computeImpact({ ...CALM, gustMph: 58, ice12hIn: 0.25 });
+  assert.ok(Math.abs(combo(ice, 'iceWind').points - 6) < 1e-9, 'gusts and ice both at severe = weight 6');
+  const storm = computeImpact({ ...CALM, gustMph: 58, thunderPct: 75 });
+  assert.ok(Math.abs(combo(storm, 'stormWind').points - 6) < 1e-9);
+  const flood = computeImpact({ ...CALM, precipRateIn: 0.30, precipTypes: ['rain'], thunderPct: 75 });
+  assert.ok(Math.abs(combo(flood, 'flashFlood').points - 4) < 1e-9);
+  // a rain/snow mix counts its snow for blowing snow and its rain (not ×6) for flooding
+  const mix = computeImpact({ ...CALM, gustMph: 58, precipRateIn: 0.30, precipTypes: ['rain', 'snow'], thunderPct: 75 });
+  assert.ok(Math.abs(combo(mix, 'blowingSnow').points - 10 * 6) < 1e-9);
+  assert.ok(Math.abs(combo(mix, 'flashFlood').points - 4) < 1e-9);
+});
+
+test('combination bonuses: a missing input skips the bonus without flagging extra missing factors', () => {
+  const r = computeImpact({ ...SCENARIOS.blizzard.conditions, gustMph: null, windMph: null });
+  assert.ok(combo(r, 'blowingSnow').missing);
+  assert.deepEqual(r.missing.sort(), ['gust', 'wind']);
 });
