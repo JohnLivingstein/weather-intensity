@@ -93,7 +93,10 @@
     <section id="history" class="card" aria-labelledby="history-title" hidden>
       <div class="card-head">
         <h2 id="history-title">Past 30 days</h2>
-        <div id="history-sub" class="muted"></div>
+        <button id="history-expand" class="icon-btn icon-btn-sm" type="button" aria-label="Open the past-days chart full screen" title="Full screen">
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </button>
+        <div id="history-sub" class="muted outlook-peak"></div>
       </div>
       <div id="history-chart" class="chart chart-sm"></div>
       <div id="history-tip" class="chart-tip" role="tooltip" hidden></div>

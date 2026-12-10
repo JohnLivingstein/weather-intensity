@@ -248,9 +248,17 @@ export function renderChart(host, tip, items, opts = {}) {
  * peak's band. Tap (or arrow keys) to pick a day; onSelect(i) is called with it.
  * @param {{label:string, longLabel:string, peak:number, low:number, bandKey:string, bandLabel:string, peakAt:string, lowAt:string}[]} days
  */
-export function renderRangeChart(host, tip, days, { onSelect } = {}) {
+export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, placeholder = '' } = {}) {
   host.textContent = '';
-  tip.hidden = true;
+  const setPlaceholder = () => {
+    tip.className = 'chart-readout';
+    tip.textContent = '';
+    const hint = document.createElement('div');
+    hint.className = 'ro-hint';
+    hint.textContent = placeholder;
+    tip.append(hint);
+  };
+  if (fixedTip) { setPlaceholder(); tip.hidden = false; } else tip.hidden = true;
   const W = Math.max(280, host.clientWidth || 340);
   const H = host.clientHeight || 180;
   const m = { l: 34, r: 6, t: 10, b: 24 };
@@ -312,31 +320,50 @@ export function renderRangeChart(host, tip, days, { onSelect } = {}) {
     bars.forEach((b, j) => b.classList.toggle('active', j === i));
     const d = days[i];
     tip.textContent = '';
-    tip.className = `chart-tip band-${d.bandKey}`;
+    tip.className = `${fixedTip ? 'chart-readout' : 'chart-tip'} band-${d.bandKey}`;
+    const main = fixedTip ? document.createElement('div') : tip;
+    const side = fixedTip ? document.createElement('div') : tip;
+    if (fixedTip) { main.className = 'ro-main'; side.className = 'ro-factors'; tip.append(main, side); }
     const v = document.createElement('div');
     v.className = 'tip-val';
     v.textContent = `${Math.floor(d.peak)}`;
     const head = document.createElement('div');
     const key = document.createElement('span');
     key.className = 'tip-key';
-    head.append(key, document.createTextNode(`${d.bandLabel} · ${d.longLabel}`));
+    head.append(key, document.createTextNode(`${d.bandLabel} · ${fixedTip ? d.label : d.longLabel}`)); // short date where space is tight
     const sub = document.createElement('div');
     sub.className = 'tip-sub';
-    sub.textContent = `Peak ${d.peakAt} · low ${Math.floor(d.low)} ${d.lowAt}`;
-    tip.append(v, head, sub);
+    sub.textContent = `Peak ${d.peakAt} · low ${Math.floor(d.low)} at ${d.lowAt}`;
+    main.append(v, head, sub);
+    if (fixedTip) {
+      // why the day peaked: its peak hour's biggest factors (name may shorten; points always show)
+      for (const f of (d.top || []).slice(0, 3)) {
+        const row = document.createElement('div'); row.className = 'tip-sub ro-f';
+        const nm = document.createElement('span'); nm.className = 'ro-name'; nm.textContent = f.label;
+        const pt = document.createElement('span'); pt.className = 'ro-pts'; pt.textContent = f.points.toFixed(1);
+        row.append(nm, pt); side.append(row);
+      }
+    }
     tip.hidden = false;
+    if (fixedTip) { if (select && onSelect) onSelect(i); return; }
     const cx = xOf(i) + slot / 2;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     tip.style.left = `${Math.max(0, Math.min(W - tw, cx - tw / 2)) + host.offsetLeft}px`;
     tip.style.top = `${Math.max(-th - 4, y(d.peak) - th - 12) + host.offsetTop}px`;
     if (select && onSelect) onSelect(i);
   };
-  const hide = () => { tip.hidden = true; };
+  const hide = () => {
+    if (fixedTip) { current = -1; bars.forEach((b) => b.classList.remove('active')); setPlaceholder(); } else tip.hidden = true;
+  };
   const indexAt = (clientX) => {
     const r = svg.getBoundingClientRect();
     return Math.floor((((clientX - r.left) / r.width) * W - m.l) / slot);
   };
   svg.addEventListener('pointerdown', (e) => show(indexAt(e.clientX)));
+  // In full screen, dragging reads one day after another.
+  svg.addEventListener('pointermove', (e) => {
+    if (fixedTip && (e.buttons || e.pressure > 0)) { const i = indexAt(e.clientX); if (i !== current) show(i); }
+  });
   svg.addEventListener('keydown', (e) => {
     const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
     if (step) { show((current < 0 ? n - 1 : current) + step); e.preventDefault(); }
@@ -344,5 +371,5 @@ export function renderRangeChart(host, tip, days, { onSelect } = {}) {
     else if (e.key === 'End') { show(n - 1); e.preventDefault(); }
   });
   host.append(svg);
-  return { yMax, show, hide, select: (i) => show(i, false) };
+  return { yMax, show, hide, select: (i) => show(i, false), current: () => current, size: { w: W, h: H } };
 }

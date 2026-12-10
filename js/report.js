@@ -338,9 +338,15 @@ function buildHistory(snap, now, tz) {
     fc.conditions.alerts = [];
     const r = computeImpact(fc.conditions, { at: t });
     if (r.missing.includes('thermal')) continue; // no model data for this hour
-    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null });
+    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [] });
     const d = days.get(day);
     d.n++;
+    // Compact hourly record (for zooming into a past day): time, score, band, top 3 factors as [key, points].
+    d.hourly.push({
+      t, s: Math.round(r.score * 10) / 10, b: r.band.key,
+      top: r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
+        .map((f) => [f.key, Math.round(f.points * 10) / 10]),
+    });
     d.counts[r.band.key] = (d.counts[r.band.key] || 0) + 1;
     if (!d.peak || r.score > d.peak.r.score) d.peak = { t, r, fc };
     if (!d.low || r.score < d.low.score) d.low = { t, score: r.score, band: r.band.key };
@@ -356,6 +362,7 @@ function buildHistory(snap, now, tz) {
       factors: d.peak.r.factors.map((f) => slimFactor(f, d.peak.fc.src, reason)),
     },
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
+    hourly: d.hourly,
   }));
 }
 
