@@ -2,7 +2,7 @@
 import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport } from './report.js';
 import { BANDS, bandRange, fmt, IMPACT_FACTORS } from './scoring.js';
-import { renderChart } from './chart.js';
+import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
 
 const LS_REPORT = 'wi-last-report-v1';
@@ -140,6 +140,7 @@ function render(r, { live, error } = {}) {
   renderAnomaly(r);
   renderAlerts(r);
   renderOutlook(r);
+  renderHistory(r);
   renderData(r);
 }
 
@@ -335,6 +336,7 @@ function renderOutlook(r) {
       longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false, t: x.t,
       day: dayKey(x.t), dayLabel: timeFmt(x.t, tz, { weekday: 'short' }),
       score: x.score, bandKey: band.key, bandLabel: band.label, floor: x.floor, top: x.top || [], missing: x.missing || [],
+      lo: x.lo, hi: x.hi,
     };
   })];
   lastChartItems = items;
@@ -373,7 +375,8 @@ function renderDays(items, r) {
     const btn = h('button', {
       type: 'button', class: `day band-${p.bandKey}`, 'aria-expanded': String(openDay === g.day), 'aria-controls': 'day-detail',
       'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}. Show why.`,
-    }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))));
+    }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))),
+      dayPlusMinus(g, r) ? h('span', { class: 'day-pm' }, `±${dayPlusMinus(g, r)}`) : null);
     btn.addEventListener('click', () => {
       openDay = openDay === g.day ? null : g.day;
       box.querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -385,6 +388,13 @@ function renderDays(items, r) {
   }
   // Keep an open panel in step after a refresh (or close it if that day has passed).
   renderDayDetail(groups.find((g) => g.day === openDay) || null, items, r);
+}
+
+/** "±N" for a forecast day's peak (none when its worst hour is right now, which is observed). */
+function dayPlusMinus(g, r) {
+  if (g.peak === 0) return null;
+  const pm = (r.days || []).find((d) => d.day === g.day)?.range?.pm;
+  return pm != null && pm >= 0.5 ? Math.round(pm) : null;
 }
 
 /** The "why" panel for one day: its worst hour, factor by factor, and how its hours split across bands. */
@@ -419,6 +429,16 @@ function renderDayDetail(g, items, r) {
   const split = BANDS.filter((b) => counts.has(b.key)).reverse().map((b) => `${b.label} ${counts.get(b.key)} h`).join(' · ');
   const low = Math.min(...items.slice(g.first, g.last + 1).map((d) => d.score));
   panel.append(h('p', { class: 'day-split' }, `${split}. Lowest ${shown(low)}.`));
+  const dayInfo = (r.days || []).find((d) => d.day === g.day);
+  if (!isNow && dayInfo?.range) {
+    const rg = dayInfo.range;
+    const why = dayInfo.driver
+      ? ` They disagree most about ${lowerFirst(dayInfo.driver.label)}: ${fmt(dayInfo.driver.lo, 0)}–${fmt(dayInfo.driver.hi, 0)} points.`
+      : '';
+    panel.append(h('p', { class: 'day-range' },
+      h('strong', {}, `Likely ${shown(rg.lo)}–${shown(rg.hi)} (±${Math.round(rg.pm)}). `),
+      `That's the middle 80% of ${rg.members} forecast runs, laid around this score.${why}`));
+  }
 
   if (detail && detail.factors) {
     appendBreakdown(panel, { ...detail, heading: `Why ${shown(p.score)} ${when}` });
@@ -445,6 +465,87 @@ function renderOutlookNote(items, tz) {
   parts.sort((a, b) => a.i - b.i);
   note.textContent = parts.length ? `Not forecast this far ahead, so counted as 0: ${parts.map((p) => p.text).join('; ')}.` : '';
   note.hidden = !parts.length;
+}
+
+/* ------------------------------------------------------------------ */
+/* History: past days' peaks and lows                                  */
+/* ------------------------------------------------------------------ */
+const HISTORY_KEEP_DAYS = 120;
+let historyApi = null;
+let historyDays = [];
+let historyOpen = null;
+
+/** Merge freshly rebuilt days into the ones saved on this phone, so history grows past the 30-day window. */
+function mergeHistory(r) {
+  const key = `wi-history-v1:${r.location.lat.toFixed(1)},${r.location.lon.toFixed(1)}`;
+  let saved = {};
+  try { saved = JSON.parse(localStorage.getItem(key) || '{}'); } catch { /* corrupt: start over */ }
+  for (const d of r.history || []) saved[d.day] = d;
+  const keep = Object.keys(saved).sort().slice(-HISTORY_KEEP_DAYS);
+  const merged = Object.fromEntries(keep.map((k) => [k, saved[k]]));
+  try { localStorage.setItem(key, JSON.stringify(merged)); } catch { /* full: show without saving */ }
+  return keep.map((k) => merged[k]);
+}
+
+function renderHistory(r) {
+  const tz = r.location.timeZone;
+  const all = mergeHistory(r);
+  const card = $('history');
+  if (!all.length) { card.hidden = true; return; }
+  card.hidden = false;
+  const fmtDay = (d, opts) => timeFmt(Date.parse(`${d}T12:00:00Z`), 'UTC', opts);
+  const shown30 = all.slice(-30);
+  historyDays = shown30.map((d) => {
+    const band = BANDS.find((b) => b.key === d.peak.band) || BANDS[0];
+    return {
+      entry: d, label: fmtDay(d.day, { month: 'short', day: 'numeric' }), showLabel: false,
+      longLabel: fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' }),
+      peak: d.peak.score, low: d.low.score, bandKey: band.key, bandLabel: band.label,
+      peakAt: timeFmt(d.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(d.low.t, tz, { hour: 'numeric' }),
+    };
+  });
+  // label every 7th day counting back from the most recent
+  historyDays.forEach((d, i) => { d.showLabel = (historyDays.length - 1 - i) % 7 === 0; });
+  const worst = historyDays.reduce((a, b) => (b.peak > a.peak ? b : a), historyDays[0]);
+  $('history-title').textContent = `Past ${historyDays.length} days`;
+  $('history-sub').textContent = `Worst ${shown(worst.peak)} (${worst.bandLabel}) ${worst.longLabel}`;
+  historyApi = renderRangeChart($('history-chart'), $('history-tip'), historyDays, {
+    onSelect: (i) => { historyOpen = historyDays[i].entry.day; renderHistoryDetail(historyDays[i], tz); },
+  });
+  const openIdx = historyDays.findIndex((d) => d.entry.day === historyOpen);
+  if (openIdx >= 0) { historyApi.select(openIdx); renderHistoryDetail(historyDays[openIdx], tz); }
+  else $('history-detail').hidden = true;
+
+  const tb = $('history-table').querySelector('tbody');
+  tb.textContent = '';
+  for (const d of [...all].reverse()) {
+    const band = BANDS.find((b) => b.key === d.peak.band) || BANDS[0];
+    tb.append(h('tr', {}, h('td', {}, fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' })),
+      h('td', {}, `${fmt(d.peak.score, 1)} ${band.label}, ${timeFmt(d.peak.t, tz, { hour: 'numeric' })}`),
+      h('td', {}, `${fmt(d.low.score, 1)}, ${timeFmt(d.low.t, tz, { hour: 'numeric' })}`)));
+  }
+}
+
+function renderHistoryDetail(d, tz) {
+  const panel = $('history-detail');
+  panel.textContent = '';
+  const e = d.entry;
+  const close = h('button', { type: 'button', class: 'day-close', 'aria-label': 'Close' }, '×');
+  close.addEventListener('click', () => {
+    historyOpen = null; panel.hidden = true; if (historyApi) historyApi.hide();
+    $('history-chart').querySelectorAll('.hbar.active').forEach((b) => b.classList.remove('active'));
+  });
+  const lowBand = BANDS.find((b) => b.key === e.low.band) || BANDS[0];
+  panel.append(h('div', { class: 'day-head' },
+    h('div', {},
+      h('div', { class: 'day-title' }, `${d.longLabel}: ${shown(e.peak.score)} `,
+        h('span', { class: `band-label band-${d.bandKey}` }, h('span', { class: 'swatch' }), h('span', { class: 'txt' }, d.bandLabel))),
+      h('div', { class: 'muted' }, `Peak ${shown(e.peak.score)} at ${d.peakAt} · low ${shown(e.low.score)} (${lowBand.label}) at ${d.lowAt}`)),
+    close));
+  const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
+  if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
+  appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
+  panel.hidden = false;
 }
 
 function renderData(r) {
@@ -553,11 +654,15 @@ function init() {
   $('refresh').addEventListener('click', () => refresh());
   document.addEventListener('pointerdown', (e) => {
     if (!e.target.closest('#chart') && !e.target.closest('#days') && !e.target.closest('#day-detail') && chartApi) chartApi.hide();
+    if (!e.target.closest('#history-chart') && historyApi) historyApi.hide();
   });
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (lastChartItems) drawChart(lastChartItems); }, 150);
+    resizeTimer = setTimeout(() => {
+      if (lastChartItems) drawChart(lastChartItems);
+      if (historyDays.length && state.report) renderHistory(state.report);
+    }, 150);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - state.lastRefresh > STALE_AFTER_MS) refresh();

@@ -49,7 +49,7 @@ export function renderChart(host, tip, items) {
   const H = host.clientHeight || 220;
   const m = { l: 34, r: 6, t: 10, b: 24 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
-  const yMax = chartMax(items.map((d) => d.score));
+  const yMax = chartMax(items.flatMap((d) => [d.score, d.hi ?? 0]));
   const y = (v) => m.t + ph - (Math.max(0, v) / yMax) * ph;
   const base = m.t + ph;
   const n = items.length;
@@ -96,6 +96,24 @@ export function renderChart(host, tip, items) {
     }));
   });
 
+  // Uncertainty band: where the forecast runs say the score is likely to land.
+  let band = '', top = '';
+  const flush = (pts) => {
+    if (pts.length < 2) return;
+    band += `M${pts.map((p) => `${p.x.toFixed(1)},${y(p.hi).toFixed(1)}`).join('L')}L${[...pts].reverse().map((p) => `${p.x.toFixed(1)},${y(p.lo).toFixed(1)}`).join('L')}Z`;
+    top += `M${pts.map((p) => `${p.x.toFixed(1)},${y(p.hi).toFixed(1)}`).join('L')}`;
+  };
+  let run = [];
+  items.forEach((d, i) => {
+    if (d.lo == null || d.hi == null) { flush(run); run = []; return; }
+    run.push({ x: xOf(i) + slot / 2, lo: d.lo, hi: d.hi });
+  });
+  flush(run);
+  if (band) {
+    svg.append(el('path', { class: 'range-band', d: band }));
+    svg.append(el('path', { class: 'range-top', d: top }));
+  }
+
   // Day dividers and day names (centred under each day when there is room).
   let start = 0;
   const label = (from, to) => {
@@ -141,6 +159,12 @@ export function renderChart(host, tip, items) {
     key.className = 'tip-key';
     head.append(key, document.createTextNode(`${d.bandLabel} · ${d.longLabel}`));
     tip.append(v, head);
+    if (d.lo != null && d.hi != null) {
+      const rg = document.createElement('div');
+      rg.className = 'tip-sub';
+      rg.textContent = `Likely ${Math.floor(d.lo)}–${Math.floor(d.hi)}`;
+      tip.append(rg);
+    }
     if (d.floor) {
       const f = document.createElement('div');
       f.className = 'tip-sub';
@@ -188,4 +212,108 @@ export function renderChart(host, tip, items) {
 
   host.append(svg);
   return { yMax, show, hide };
+}
+
+/**
+ * Past days: one floating bar per day from its low to its peak, coloured by the
+ * peak's band. Tap (or arrow keys) to pick a day; onSelect(i) is called with it.
+ * @param {{label:string, longLabel:string, peak:number, low:number, bandKey:string, bandLabel:string, peakAt:string, lowAt:string}[]} days
+ */
+export function renderRangeChart(host, tip, days, { onSelect } = {}) {
+  host.textContent = '';
+  tip.hidden = true;
+  const W = Math.max(280, host.clientWidth || 340);
+  const H = host.clientHeight || 180;
+  const m = { l: 34, r: 6, t: 10, b: 24 };
+  const pw = W - m.l - m.r, ph = H - m.t - m.b;
+  const yMax = chartMax(days.map((d) => d.peak));
+  const y = (v) => m.t + ph - (Math.max(0, v) / yMax) * ph;
+  const n = days.length;
+  const slot = pw / Math.max(n, 1);
+  const bw = Math.max(3, Math.min(24, slot - 2));
+  const xOf = (i) => m.l + i * slot;
+
+  const svg = el('svg', {
+    viewBox: `0 0 ${W} ${H}`, role: 'group', tabindex: '0',
+    'aria-label': `Daily low to peak Impact Score for the past ${n} days, axis 0 to ${yMax}. Use the arrow keys to pick a day.`,
+  });
+  const defs = el('defs');
+  const pat = el('pattern', { id: 'wi-hazard-h', patternUnits: 'userSpaceOnUse', width: 8, height: 8, patternTransform: 'rotate(45)' });
+  pat.append(el('rect', { class: 'stripe-bg', width: 8, height: 8 }), el('rect', { class: 'stripe-fg', width: 3, height: 8 }));
+  defs.append(pat);
+  svg.append(defs);
+
+  const ticks = [0, 20, 40, 70, 100];
+  if (yMax > 100) {
+    const step = niceStep(yMax);
+    for (let v = 100 + step; v < yMax - 0.6 * step; v += step) ticks.push(Math.round(v));
+    ticks.push(yMax);
+  }
+  let lastLabelY = Infinity;
+  for (const v of ticks) {
+    const yy = Math.round(y(v)) + 0.5;
+    svg.append(el('line', { class: 'grid', x1: m.l, x2: W - m.r, y1: yy, y2: yy }));
+    if (lastLabelY - yy >= 12 || v === 0) {
+      const t = el('text', { class: 'axis-label', x: m.l - 6, y: yy + 4, 'text-anchor': 'end' });
+      t.textContent = String(v);
+      svg.append(t);
+      lastLabelY = yy;
+    }
+  }
+
+  const bars = days.map((d, i) => {
+    const x = xOf(i) + (slot - bw) / 2;
+    const top = y(d.peak);
+    const bottom = Math.max(top + 3, y(d.low));
+    const r = Math.min(3, bw / 2);
+    const bar = el('rect', { class: `hbar band-${d.bandKey}`, x: x.toFixed(2), y: top.toFixed(2), width: bw.toFixed(2), height: (bottom - top).toFixed(2), rx: r, ry: r });
+    svg.append(bar);
+    if (d.showLabel) {
+      const t = el('text', { class: 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
+      t.textContent = d.label;
+      svg.append(t);
+    }
+    return bar;
+  });
+
+  let current = -1;
+  const show = (i, select = true) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    current = i;
+    bars.forEach((b, j) => b.classList.toggle('active', j === i));
+    const d = days[i];
+    tip.textContent = '';
+    tip.className = `chart-tip band-${d.bandKey}`;
+    const v = document.createElement('div');
+    v.className = 'tip-val';
+    v.textContent = `${Math.floor(d.peak)}`;
+    const head = document.createElement('div');
+    const key = document.createElement('span');
+    key.className = 'tip-key';
+    head.append(key, document.createTextNode(`${d.bandLabel} · ${d.longLabel}`));
+    const sub = document.createElement('div');
+    sub.className = 'tip-sub';
+    sub.textContent = `Peak ${d.peakAt} · low ${Math.floor(d.low)} ${d.lowAt}`;
+    tip.append(v, head, sub);
+    tip.hidden = false;
+    const cx = xOf(i) + slot / 2;
+    const tw = tip.offsetWidth, th = tip.offsetHeight;
+    tip.style.left = `${Math.max(0, Math.min(W - tw, cx - tw / 2)) + host.offsetLeft}px`;
+    tip.style.top = `${Math.max(-th - 4, y(d.peak) - th - 12) + host.offsetTop}px`;
+    if (select && onSelect) onSelect(i);
+  };
+  const hide = () => { tip.hidden = true; };
+  const indexAt = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    return Math.floor((((clientX - r.left) / r.width) * W - m.l) / slot);
+  };
+  svg.addEventListener('pointerdown', (e) => show(indexAt(e.clientX)));
+  svg.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+    if (step) { show((current < 0 ? n - 1 : current) + step); e.preventDefault(); }
+    else if (e.key === 'Home') { show(0); e.preventDefault(); }
+    else if (e.key === 'End') { show(n - 1); e.preventDefault(); }
+  });
+  host.append(svg);
+  return { yMax, show, hide, select: (i) => show(i, false) };
 }

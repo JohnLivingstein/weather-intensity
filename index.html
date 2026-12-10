@@ -86,6 +86,22 @@
       </details>
     </section>
 
+    <!-- History -->
+    <section id="history" class="card" aria-labelledby="history-title" hidden>
+      <div class="card-head">
+        <h2 id="history-title">Past 30 days</h2>
+        <div id="history-sub" class="muted"></div>
+      </div>
+      <div id="history-chart" class="chart chart-sm"></div>
+      <div id="history-tip" class="chart-tip" role="tooltip" hidden></div>
+      <p class="note">Each bar runs from the day's low to its peak. Tap a day to see why it peaked. Rebuilt hour by hour from the weather model's record of the past and past air quality, not station measurements. Past alerts aren't available, so no alert floors.</p>
+      <div id="history-detail" class="day-detail" hidden></div>
+      <details class="table-view">
+        <summary>Show as list</summary>
+        <table id="history-table"><thead><tr><th scope="col">Day</th><th scope="col">Peak</th><th scope="col">Low</th></tr></thead><tbody></tbody></table>
+      </details>
+    </section>
+
     <!-- Data quality -->
     <section class="card" aria-labelledby="data-title">
       <h2 id="data-title">Data</h2>

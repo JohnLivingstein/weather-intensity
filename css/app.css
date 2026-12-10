@@ -167,6 +167,19 @@ button { font: inherit; color: inherit; }
 .chart svg:focus { outline: none; }
 .chart svg:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 4px; }
 
+/* Forecast uncertainty band on the 7-day chart */
+.chart .range-band { fill: var(--text); opacity: 0.16; }
+.chart .range-top { fill: none; stroke: var(--text-2); stroke-width: 1; opacity: 0.8; }
+.day-pm { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; line-height: 1; }
+.day-range { margin: 4px 0; font-size: 14px; color: var(--text-2); }
+.day-range strong { color: var(--text); }
+
+/* History: floating low→peak bars */
+.chart-sm { height: 180px; }
+.chart .hbar { fill: var(--band); }
+.chart .hbar.band-apocalyptic { fill: url(#wi-hazard-h); }
+.chart .hbar.active { stroke: var(--text); stroke-width: 2px; }
+
 /* Daily peak tiles under the 7-day chart */
 .days { display: grid; grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); gap: 4px; margin-top: 10px; }
 .day {

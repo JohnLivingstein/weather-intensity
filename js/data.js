@@ -271,7 +271,8 @@ function omSeries(json) {
   if (!h || !Array.isArray(h.time)) return null;
   const units = json.hourly_units || {};
   const times = h.time.map((s) => s * 1000);
-  const out = { times };
+  const index = new Map(times.map((t, i) => [t, i])); // hour stamp → position, for fast lookups
+  const out = { times, index };
   for (const [k, arr] of Object.entries(h)) {
     if (k === 'time') continue;
     if (k === 'visibility') {
@@ -287,6 +288,10 @@ function omSeries(json) {
 /** Instantaneous Open-Meteo value at time t (nearest hourly stamp within 90 min). */
 export function omValueAt(series, name, t) {
   if (!series || !series[name]) return null;
+  if (series.index) {
+    const i = series.index.get(Math.round(t / HOUR) * HOUR);
+    if (i !== undefined) return series[name][i];
+  }
   let best = -1, bestOff = Infinity;
   for (let i = 0; i < series.times.length; i++) {
     const off = Math.abs(series.times[i] - t);
@@ -337,7 +342,7 @@ export function openMeteoForecastUrl(lat, lon) {
   return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,visibility,cloud_cover,pressure_msl,weather_code',
-    past_hours: '8', forecast_hours: '180', // 7-day outlook + its 6-h windows
+    past_days: '31', forecast_days: '8', // 30-day history + 7-day outlook (and their 6-h windows)
     temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
     timeformat: 'unixtime', timezone: 'auto',
   });
@@ -347,8 +352,40 @@ export function openMeteoAirQualityUrl(lat, lon) {
   return 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     current: 'us_aqi,uv_index', hourly: 'us_aqi,uv_index',
-    forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
+    past_days: '31', forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
   });
+}
+
+/** GFS ensemble: 31 versions of the forecast, used to measure how sure it is. */
+export function openMeteoEnsembleUrl(lat, lon) {
+  return 'https://ensemble-api.open-meteo.com/v1/ensemble?' + new URLSearchParams({
+    latitude: fix(lat), longitude: fix(lon), models: 'gfs025',
+    hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl',
+    forecast_days: '8', temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
+    timeformat: 'unixtime', timezone: 'auto',
+  });
+}
+
+const ENS_VARS = { temperature_2m: 't', relative_humidity_2m: 'rh', wind_speed_10m: 'w', wind_gusts_10m: 'g', precipitation: 'p', snowfall: 's', cloud_cover: 'c', pressure_msl: 'pr' };
+const ENS_CACHE_MS = 3 * 3600e3; // the ensemble is rerun every 6 hours
+
+/** Ensemble JSON → { times, members: [{ t:[], rh:[], w:[], g:[], p:[], s:[], c:[], pr:[] }] } (rounded, compact). */
+export function parseEnsemble(json) {
+  const h = json?.hourly;
+  if (!h || !Array.isArray(h.time)) throw new Error('ensemble response had no hourly data');
+  const members = [];
+  for (const [name, short] of Object.entries(ENS_VARS)) {
+    for (const [k, arr] of Object.entries(h)) {
+      if (k !== name && !k.startsWith(`${name}_member`)) continue;
+      const m = k === name ? 0 : Number(k.split('_member')[1]);
+      (members[m] ||= {})[short] = arr.map((v) => (v == null ? null : Math.round(v * 100) / 100));
+    }
+  }
+  return { times: h.time.map((s) => s * 1000), members: members.filter(Boolean) };
+}
+
+function withIndex(ens) {
+  return { ...ens, index: new Map(ens.times.map((t, i) => [t, i])) };
 }
 
 /**
@@ -358,7 +395,7 @@ export function openMeteoAirQualityUrl(lat, lon) {
  */
 export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, now = Date.now(), onProgress = () => {} }) {
   const errors = {};
-  const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null };
+  const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null, ens: null };
   const pt = `${fix(lat)},${fix(lon)}`;
 
   const nwsPart = (async () => {
@@ -424,6 +461,23 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     .then((j) => { snap.om = omSeries(j); snap.omTimeZone = j.timezone; onProgress('om-forecast'); })
     .catch((e) => { errors.om = e.message; });
 
+  // Ensemble (for the ± ranges), cached for a few hours because it's ~250 KB.
+  const ensKey = `wi-ens-v1:${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const ensPart = (async () => {
+    let cached = null;
+    try { cached = storage && JSON.parse(storage.getItem(ensKey) || 'null'); } catch { /* ignore */ }
+    if (cached && now - cached.fetchedAt < ENS_CACHE_MS) { snap.ens = withIndex(cached); return; }
+    try {
+      const ens = { ...parseEnsemble(await getJSON(openMeteoEnsembleUrl(lat, lon))), fetchedAt: now };
+      snap.ens = withIndex(ens);
+      try { storage && storage.setItem(ensKey, JSON.stringify(ens)); } catch { /* storage full: keep in memory */ }
+      onProgress('om-ensemble');
+    } catch (e) {
+      errors.ens = e.message;
+      if (cached) snap.ens = withIndex(cached); // older ranges beat none
+    }
+  })();
+
   const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon))
     .then((j) => {
       snap.aq = { series: omSeries(j), current: j.current ? { aqi: j.current.us_aqi ?? null, uv: j.current.uv_index ?? null, time: j.current.time * 1000 } : null };
@@ -444,6 +498,6 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     }
   });
 
-  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart]);
+  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart]);
   return snap;
 }

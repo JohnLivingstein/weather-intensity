@@ -395,6 +395,32 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 - **Visibility stops after 2 days on purpose.** Further out, the model showed near-zero visibility in light snow (0.02 mi at 0.016 in/hr) and produced fog with no precipitation behind it. That would have added up to 10 points to those hours, so the app leaves it out.
 - **Past each limit the factor counts as 0.** Under the chart, the app says which factors stop and when.
 
+**How sure is the forecast? (the ± ranges)**
+
+A forecast can be confident or shaky, so the app runs the same Impact formula on the **GFS ensemble**: 31 versions of the forecast, each started from slightly different conditions, from Open-Meteo's ensemble service. Where the versions agree, the forecast is solid; where they scatter, it isn't.
+
+- **What each version supplies:** temperature, humidity, wind, gusts, precipitation, snowfall, cloud cover and pressure. Thunder, visibility, ice, air quality, UV and alerts don't vary between versions, so they stay as in the main forecast. Versions don't say what type of precipitation falls, so each one goes by its own temperature, except freezing rain or sleet in the main forecast, which is kept.
+- **The likely range:** take the versions' 10th, 50th and 90th percentile scores and lay that spread around the app's own score:
+
+  ```
+  likely low  = score − (p50 − p10)        (never below 0)
+  likely high = score + (p90 − p50)        (no cap)
+  ±           = half of (likely high − likely low)
+  ```
+
+  The range always contains the number shown. It stays lopsided when the forecast is, e.g. "probably 45, but a lot more snow is possible".
+- **A day's ± (on its tile and in its panel)** uses each version's own worst hour that day. It therefore includes uncertainty about *when* the worst hour comes, and can be wider than the range for any one hour.
+- **The day panel** also names the factor the versions disagree about most at the day's peak, e.g. "precipitation: 0–16 points".
+- The ensemble is downloaded at most every 3 hours (about 250 KB). "Now" has no range, because it is observed.
+
+**History (past 30 days)**
+
+The app rebuilds each of the last 30 days hour by hour and scores every hour with the same formula, so a day appears even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
+
+- **Sources:** the Open-Meteo forecast service's record of the past 31 days, which comes from its models' first hours rather than station measurements, plus past air quality and UV.
+- **Thunder** counts only where the model recorded a thunderstorm (yes/no). **Past alerts** aren't available, so history has no alert floors.
+- **Saved on the phone:** each rebuilt day is stored, so history keeps growing past 30 days (up to 120).
+
 **Precipitation rate:**
 
 - The NWS grid gives an expected amount over a block of a few hours. The app turns it into an hourly rate.
@@ -415,5 +441,7 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 - **Two different datasets.** "Normal" comes from the ERA5 reanalysis, a smoothed 9–31 km model of the past, while "now" comes from a station or the NWS forecast. Reanalysis gusts in particular run higher than station gusts on calm days. This can add a few Anomaly points, read as "calmer than normal", on quiet days.
 - **Precipitation rate** comes from NWS forecast blocks unless a station is reporting precipitation, so a passing shower can be smoothed out.
 - **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
+- **The ± ranges only reflect what the ensemble varies.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 31 versions; uncertainty in thunder, visibility, ice and air quality is not counted. The GFS ensemble can also be over- or under-confident.
+- **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 72 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.
