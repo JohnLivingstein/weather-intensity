@@ -505,9 +505,26 @@ function renderFullscreen() {
     $('fs-title').textContent = g.label === 'Today' ? 'Today' : timeFmt(p.t, tz, { weekday: 'long', month: 'short', day: 'numeric' });
     $('fs-sub').textContent = `Peak ${shown(p.score)} (${p.bandLabel}) ${g.peak === 0 ? 'right now' : `at ${timeFmt(p.t, tz, { hour: 'numeric' })}`}${rg ? ` · likely ${shown(rg.lo)}–${shown(rg.hi)}` : ''}`;
   }
+  fsSel = sel;
   fsApi = renderChart($('fs-chart'), $('fs-readout'), sel, { fixedTip: true, placeholder: FS_HINT });
   if (focus != null) fsApi.show(focus);
 }
+
+/**
+ * Redraw the full-screen chart at its real size when that size changes
+ * (rotation, Android hiding its bars), keeping the hour you had picked.
+ * Without this the browser would just stretch the old drawing.
+ */
+let fsSel = null;
+const fsResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
+  if (!fsOpen || !fsApi || !fsSel) return;
+  const host = $('fs-chart');
+  const w = Math.max(280, host.clientWidth), h = host.clientHeight;
+  if (Math.abs(w - fsApi.size.w) < 2 && Math.abs(h - fsApi.size.h) < 2) return;
+  const keep = fsApi.current();
+  fsApi = renderChart(host, $('fs-readout'), fsSel, { fixedTip: true, placeholder: FS_HINT });
+  if (keep >= 0) fsApi.show(keep);
+}) : null;
 
 function openFullscreen() {
   if (fsOpen || !lastChartItems) return;
@@ -522,12 +539,14 @@ function openFullscreen() {
   // Hide the phone's browser bars where the browser allows it (Android); iPhone keeps the overlay.
   if (fs.requestFullscreen && !document.fullscreenElement) fs.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
   renderFullscreen();
+  fsResize?.observe($('fs-chart'));
   $('fs-close').focus();
 }
 
 function closeFullscreen({ fromHistory = false } = {}) {
   if (!fsOpen) return;
   fsOpen = false;
+  fsResize?.unobserve($('fs-chart'));
   $('fs').hidden = true;
   document.body.classList.remove('fs-open');
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});

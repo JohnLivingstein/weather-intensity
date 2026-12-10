@@ -47,7 +47,15 @@ export function renderChart(host, tip, items, opts = {}) {
   // opts.placeholder: text for that panel when no hour is picked.
   const fixedTip = !!opts.fixedTip;
   host.textContent = '';
-  if (fixedTip) { tip.className = 'chart-readout'; tip.textContent = opts.placeholder || ''; tip.hidden = false; } else tip.hidden = true;
+  const setPlaceholder = () => {
+    tip.className = 'chart-readout';
+    tip.textContent = '';
+    const hint = document.createElement('div');
+    hint.className = 'ro-hint';
+    hint.textContent = opts.placeholder || '';
+    tip.append(hint);
+  };
+  if (fixedTip) { setPlaceholder(); tip.hidden = false; } else tip.hidden = true;
   const W = Math.max(280, host.clientWidth || 340);
   const H = host.clientHeight || 220;
   const m = { l: 34, r: 6, t: 10, b: 24 };
@@ -174,32 +182,29 @@ export function renderChart(host, tip, items, opts = {}) {
 
     tip.textContent = '';
     tip.className = `${fixedTip ? 'chart-readout' : 'chart-tip'} band-${d.bandKey}`;
-    const v = document.createElement('div');
-    v.className = 'tip-val';
-    v.textContent = `${Math.floor(d.score)}`;
+    // Fixed readout: score on the left, factors on the right, so its height never
+    // changes from hour to hour (a changing height would resize the chart).
+    const main = fixedTip ? document.createElement('div') : tip;
+    const side = fixedTip ? document.createElement('div') : tip;
+    if (fixedTip) { main.className = 'ro-main'; side.className = 'ro-factors'; tip.append(main, side); }
+    const line = (parent, cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; parent.append(e); return e; };
+    line(main, 'tip-val', `${Math.floor(d.score)}`);
     const head = document.createElement('div');
     const key = document.createElement('span');
     key.className = 'tip-key';
     head.append(key, document.createTextNode(`${d.bandLabel} · ${d.longLabel}`));
-    tip.append(v, head);
-    if (d.lo != null && d.hi != null) {
-      const rg = document.createElement('div');
-      rg.className = 'tip-sub';
-      rg.textContent = `Likely ${Math.floor(d.lo)}–${Math.floor(d.hi)}`;
-      tip.append(rg);
-    }
-    if (d.floor) {
-      const f = document.createElement('div');
-      f.className = 'tip-sub';
-      f.textContent = `Raised by ${d.floor.event}`;
-      tip.append(f);
-    }
+    main.append(head);
+    if (d.lo != null && d.hi != null) line(main, 'tip-sub', `Likely ${Math.floor(d.lo)}–${Math.floor(d.hi)}`);
+    if (d.floor) line(main, 'tip-sub', `Raised by ${d.floor.event}`);
     for (const f of d.top.slice(0, 3)) {
-      const r = document.createElement('div');
-      r.className = 'tip-sub';
-      r.textContent = `${f.label}: ${f.points.toFixed(1)}`;
-      tip.append(r);
+      if (!fixedTip) { line(side, 'tip-sub', `${f.label}: ${f.points.toFixed(1)}`); continue; }
+      // name may be shortened to fit; the points always show
+      const row = line(side, 'tip-sub ro-f', '');
+      const name = document.createElement('span'); name.className = 'ro-name'; name.textContent = f.label;
+      const pts = document.createElement('span'); pts.className = 'ro-pts'; pts.textContent = f.points.toFixed(1);
+      row.append(name, pts);
     }
+    if (fixedTip && !d.top.length) line(side, 'tip-sub', 'No factor above its onset');
     tip.hidden = false;
     if (fixedTip) return;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
@@ -209,7 +214,7 @@ export function renderChart(host, tip, items, opts = {}) {
   };
   const hide = () => {
     current = -1;
-    if (fixedTip) { tip.className = 'chart-readout'; tip.textContent = opts.placeholder || ''; } else tip.hidden = true;
+    if (fixedTip) setPlaceholder(); else tip.hidden = true;
     cross.setAttribute('visibility', 'hidden');
     dot.setAttribute('visibility', 'hidden');
   };
@@ -235,7 +240,7 @@ export function renderChart(host, tip, items, opts = {}) {
   });
 
   host.append(svg);
-  return { yMax, show, hide };
+  return { yMax, show, hide, current: () => current, size: { w: W, h: H } };
 }
 
 /**
