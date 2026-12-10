@@ -8,7 +8,7 @@ A phone app (installable web app, no app store) that shows **one number for how 
 - **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
 - **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100–150 Extreme · 150–200 Violent · 200–300 Destructive · 300–500 Catastrophic · 500+ Apocalyptic.
 
-Tap either score for a factor-by-factor breakdown. The 7-day chart shows the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart (or tap a day) to read any hour. Its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
+Tap either score for a factor-by-factor breakdown. The 7-day chart shows the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart to read any hour, or tap a day to see why it scored what it did: its worst hour factor by factor, and how many hours it spends in each band. Its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
 
 All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
 

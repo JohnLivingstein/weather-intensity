@@ -5,7 +5,7 @@
 // version takes over (see js/app.js), so updates show on the first open.
 // Weather data is never cached here (the app saves its last result itself);
 // API requests go straight to the network.
-const VERSION = 'wi-shell-v6';
+const VERSION = 'wi-shell-v7';
 const SHELL = [
   './',
   'index.html',

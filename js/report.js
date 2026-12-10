@@ -215,6 +215,22 @@ export function currentConditions(snap, now) {
   };
 }
 
+/** Where a factor's value came from, given a conditions source map. */
+function sourceFor(f, src) {
+  let s = src[FACTOR_FIELD[f.key]] || null;
+  if (s && f.key === 'precip' && src.precipTypes && f.value > 0) s += ` · type: ${src.precipTypes}`;
+  return s;
+}
+
+/** Why a factor has no value in a forecast hour. */
+function forecastGapReason(snap, key) {
+  const failed = errorFor(snap, FACTOR_SOURCES[key]);
+  if (!failed.startsWith('none of')) return failed;
+  if (key === 'visibility') return 'Not forecast this far ahead: the model\'s visibility is only used for the first 2 days.';
+  if (key === 'airQuality' || key === 'uv') return 'Not forecast this far ahead: the air-quality and UV forecast reaches about 4 days.';
+  return 'Not forecast for this hour.';
+}
+
 function errorFor(snap, sources) {
   const e = snap.errors || {};
   const msgs = [];
@@ -233,9 +249,7 @@ export function buildReport(snap, now = Date.now()) {
   const cur = currentConditions(snap, now);
   const impact = computeImpact(cur.conditions, { at: now });
   for (const f of impact.factors) {
-    const field = FACTOR_FIELD[f.key];
-    f.source = cur.src[field] || null;
-    if (f.key === 'precip' && cur.src.precipTypes && f.value > 0) f.source += ` · type: ${cur.src.precipTypes}`;
+    f.source = sourceFor(f, cur.src);
     if (f.missing) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
   }
 
@@ -259,6 +273,7 @@ export function buildReport(snap, now = Date.now()) {
   // 7-day outlook (next 168 whole hours)
   const h0 = Math.floor(now / HOUR) * HOUR;
   const hourly = [];
+  const dayPeak = new Map(); // day -> { t, r, fc } of its highest-scoring forecast hour
   for (let i = 1; i <= OUTLOOK_HOURS; i++) {
     const t = h0 + i * HOUR;
     const fc = forecastConditions(snap, t);
@@ -272,7 +287,20 @@ export function buildReport(snap, now = Date.now()) {
       floor: r.floorApplied ? { level: r.floor.level, event: r.floor.alert.event } : null,
       missing: r.missing, top,
     });
+    const day = hourly[hourly.length - 1].day;
+    if (!dayPeak.has(day) || r.score > dayPeak.get(day).r.score) dayPeak.set(day, { t, r, fc });
   }
+
+  // Full breakdown of each day's peak hour, so the app can explain the day's score.
+  const days = [...dayPeak.entries()].map(([day, { t, r, fc }]) => ({
+    day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
+    floor: r.floorApplied ? { floor: r.floor.floor, level: r.floor.level, event: r.floor.alert.event } : null,
+    factors: r.factors.map((f) => ({
+      ...f,
+      source: f.missing ? null : sourceFor(f, fc.src),
+      reason: f.missing ? forecastGapReason(snap, f.key) : undefined,
+    })),
+  }));
 
   const alerts = (snap.alerts || []).map((a) => ({
     event: a.event, headline: a.headline, severity: a.severity, onset: a.onset || a.effective, ends: a.ends || a.expires,
@@ -287,6 +315,7 @@ export function buildReport(snap, now = Date.now()) {
 
   return {
     version: 1,
+    days,
     generatedAt: now,
     location: {
       lat: snap.lat, lon: snap.lon,

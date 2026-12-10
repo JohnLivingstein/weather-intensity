@@ -31,6 +31,8 @@ function h(tag, attrs = {}, ...kids) {
 }
 
 const shown = (x) => Math.floor(x + 1e-9); // whole number that never crosses into the next band
+/** Lower-case the first letter for use mid-sentence, but leave acronyms like "AQI" and "UV" alone. */
+const lowerFirst = (str) => (/^[A-Z]{2}/.test(str) ? str : str.charAt(0).toLowerCase() + str.slice(1));
 
 function timeFmt(t, tz, opts = { hour: 'numeric', minute: '2-digit' }) {
   try { return new Intl.DateTimeFormat([], { ...opts, timeZone: tz || undefined }).format(new Date(t)); } catch { return new Date(t).toLocaleTimeString(); }
@@ -202,11 +204,24 @@ function renderImpact(r) {
 
   const d = $('impact-detail');
   d.textContent = '';
-  const scored = imp.factors.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
-  const zero = imp.factors.filter((f) => !f.missing && f.points === 0);
-  const missing = imp.factors.filter((f) => f.missing);
+  appendBreakdown(d, {
+    factors: imp.factors, raw: imp.raw,
+    floor: imp.floorApplied ? { floor: imp.floor.floor, event: imp.floor.alert.event } : null,
+  });
+  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset). Weights add to 100; nothing is capped.'));
+}
+
+/**
+ * Points-by-factor list: scored factors (largest first) with value, scale and
+ * source, then missing ones with the reason, then the zero-point ones, the
+ * weather total and any alert floor.
+ */
+function appendBreakdown(container, { factors, raw, floor, heading = 'Points by factor' }) {
+  const scored = factors.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
+  const zero = factors.filter((f) => !f.missing && f.points === 0);
+  const missing = factors.filter((f) => f.missing);
   const maxPts = Math.max(1, ...scored.map((f) => f.points));
-  d.append(h('h3', {}, 'Points by factor'));
+  container.append(h('h3', {}, heading));
   const ul = h('ul', { class: 'rows' });
   for (const f of scored) {
     ul.append(h('li', { class: 'row' },
@@ -222,13 +237,12 @@ function renderImpact(r) {
       h('div', { class: 'row-src' }, `Counted as 0. ${f.reason || ''}`),
     ));
   }
-  d.append(ul);
+  container.append(ul);
   if (zero.length) {
-    d.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${f.display.charAt(0).toLowerCase()}${f.display.slice(1)}`).join(' · ')}`));
+    container.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${lowerFirst(f.display)}`).join(' · ')}`));
   }
-  d.append(h('div', { class: 'sum' }, h('span', {}, 'Weather total'), h('span', {}, fmt(imp.raw, 1))));
-  if (imp.floorApplied) d.append(h('div', { class: 'sum' }, h('span', {}, `Alert floor (${imp.floor.alert.event})`), h('span', {}, String(imp.floor.floor))));
-  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset). Weights add to 100; nothing is capped.'));
+  container.append(h('div', { class: 'sum' }, h('span', {}, 'Weather total'), h('span', {}, fmt(raw, 1))));
+  if (floor && floor.floor > raw) container.append(h('div', { class: 'sum' }, h('span', {}, `Alert floor (${floor.event})`), h('span', {}, String(floor.floor))));
 }
 
 function renderAnomaly(r) {
@@ -299,7 +313,7 @@ function drawChart(items) {
 
 function renderOutlook(r) {
   const tz = r.location.timeZone;
-  const dayKey = (t) => { const p = localParts(t, tz); return `${p.y}-${p.m}-${p.d}`; };
+  const dayKey = (t) => { const p = localParts(t, tz); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
   const nowItem = {
     longLabel: 'Now', isNow: true, t: r.generatedAt, day: dayKey(r.generatedAt), dayLabel: 'Today',
     score: r.impact.score, bandKey: r.impact.band.key, bandLabel: r.impact.band.label,
@@ -323,7 +337,7 @@ function renderOutlook(r) {
   $('outlook-title').textContent = hours >= 48 ? `Next ${Math.round(hours / 24)} days` : `Next ${hours} hours`;
   $('outlook-peak').textContent = peak ? `Peak ${shown(peak.score)} (${peak.bandLabel}) ${peak.longLabel}` : '';
 
-  renderDays(items);
+  renderDays(items, r);
   renderOutlookNote(items, tz);
 
   const tb = $('outlook-table').querySelector('tbody');
@@ -334,23 +348,78 @@ function renderOutlook(r) {
   }
 }
 
-/** One tile per day: that day's peak hour. Tapping a tile puts the crosshair on that hour. */
-function renderDays(items) {
+let openDay = null; // day key whose panel is open
+/** One tile per day showing that day's peak. Tapping a tile opens the day's breakdown and marks its peak on the chart. */
+function renderDays(items, r) {
   const box = $('days');
   box.textContent = '';
   const groups = [];
   items.forEach((d, i) => {
     const g = groups[groups.length - 1];
-    if (!g || g.day !== d.day) groups.push({ day: d.day, label: i === 0 ? 'Today' : d.dayLabel, peak: i });
-    else if (d.score > items[g.peak].score) g.peak = i;
+    if (!g || g.day !== d.day) groups.push({ day: d.day, label: i === 0 ? 'Today' : d.dayLabel, peak: i, first: i, last: i });
+    else { g.last = i; if (d.score > items[g.peak].score) g.peak = i; }
   });
   for (const g of groups) {
     const p = items[g.peak];
-    const btn = h('button', { type: 'button', class: `day band-${p.bandKey}`, 'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}` },
-      h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))));
-    btn.addEventListener('click', () => chartApi && chartApi.show(g.peak));
+    const btn = h('button', {
+      type: 'button', class: `day band-${p.bandKey}`, 'aria-expanded': String(openDay === g.day), 'aria-controls': 'day-detail',
+      'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}. Show why.`,
+    }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))));
+    btn.addEventListener('click', () => {
+      openDay = openDay === g.day ? null : g.day;
+      box.querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+      btn.setAttribute('aria-expanded', String(openDay === g.day));
+      renderDayDetail(openDay ? g : null, items, r);
+      if (openDay && chartApi) chartApi.show(g.peak);
+    });
     box.append(btn);
   }
+  // Keep an open panel in step after a refresh (or close it if that day has passed).
+  renderDayDetail(groups.find((g) => g.day === openDay) || null, items, r);
+}
+
+/** The "why" panel for one day: its worst hour, factor by factor, and how its hours split across bands. */
+function renderDayDetail(g, items, r) {
+  const panel = $('day-detail');
+  panel.textContent = '';
+  if (!g) { panel.hidden = true; openDay = null; return; }
+  const tz = r.location.timeZone;
+  const p = items[g.peak];
+  const isNow = g.peak === 0;
+  const detail = isNow
+    ? { factors: r.impact.factors, raw: r.impact.raw, floor: r.impact.floorApplied ? { floor: r.impact.floor.floor, event: r.impact.floor.alert.event } : null }
+    : (r.days || []).find((d) => d.day === g.day);
+
+  const when = isNow ? 'right now' : `at ${timeFmt(p.t, tz, { hour: 'numeric' })}`;
+  const close = h('button', { type: 'button', class: 'day-close', 'aria-label': 'Close' }, '×');
+  close.addEventListener('click', () => {
+    openDay = null;
+    $('days').querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
+    renderDayDetail(null, items, r);
+    if (chartApi) chartApi.hide();
+  });
+  panel.append(h('div', { class: 'day-head' },
+    h('div', {}, h('div', { class: 'day-title' }, `${g.label === 'Today' ? 'Today' : timeFmt(p.t, tz, { weekday: 'long' })}: ${shown(p.score)} `,
+      h('span', { class: `band-label band-${p.bandKey}` }, h('span', { class: 'swatch' }), h('span', { class: 'txt' }, p.bandLabel))),
+    h('div', { class: 'muted' }, `The day's score is its worst hour, ${when}.`)),
+    close));
+
+  // How the day's hours split across bands, e.g. "Rough 2 h · Noticeable 5 h · Calm 17 h".
+  const counts = new Map();
+  for (let i = g.first; i <= g.last; i++) counts.set(items[i].bandKey, (counts.get(items[i].bandKey) || 0) + 1);
+  const split = BANDS.filter((b) => counts.has(b.key)).reverse().map((b) => `${b.label} ${counts.get(b.key)} h`).join(' · ');
+  const low = Math.min(...items.slice(g.first, g.last + 1).map((d) => d.score));
+  panel.append(h('p', { class: 'day-split' }, `${split}. Lowest ${shown(low)}.`));
+
+  if (detail && detail.factors) {
+    appendBreakdown(panel, { ...detail, heading: `Why ${shown(p.score)} ${when}` });
+  } else {
+    // Saved results from before version 7 only kept the top three factors.
+    panel.append(h('h3', {}, `Biggest factors ${when}`));
+    panel.append(h('ul', { class: 'rows' }, p.top.map((f) => h('li', { class: 'row' },
+      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1)))))));
+  }
+  panel.hidden = false;
 }
 
 /** Say which factors the forecast doesn't reach later in the week (they count as 0 there). */
@@ -362,9 +431,7 @@ function renderOutlookNote(items, tz) {
     if (!items[last].missing?.includes(f.key)) continue;
     let i = last; // start of the run of hours, ending the week, where this factor has no forecast
     while (i > 1 && items[i - 1].missing?.includes(f.key)) i--;
-    const name = f.label.replace(/ \(.*\)$/, '');
-    const lower = /^[A-Z]{2}/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1); // keep "UV"
-    parts.push({ i, text: `${lower} after ${timeFmt(items[i].t, tz, { weekday: 'short', hour: 'numeric' })}` });
+    parts.push({ i, text: `${lowerFirst(f.label.replace(/ \(.*\)$/, ''))} after ${timeFmt(items[i].t, tz, { weekday: 'short', hour: 'numeric' })}` });
   }
   parts.sort((a, b) => a.i - b.i);
   note.textContent = parts.length ? `Not forecast this far ahead, so counted as 0: ${parts.map((p) => p.text).join('; ')}.` : '';
@@ -476,7 +543,7 @@ function init() {
   wirePullToRefresh();
   $('refresh').addEventListener('click', () => refresh());
   document.addEventListener('pointerdown', (e) => {
-    if (!e.target.closest('#chart') && !e.target.closest('#days') && chartApi) chartApi.hide();
+    if (!e.target.closest('#chart') && !e.target.closest('#days') && !e.target.closest('#day-detail') && chartApi) chartApi.hide();
   });
   let resizeTimer;
   window.addEventListener('resize', () => {
