@@ -22,6 +22,7 @@ export const SOURCE_NAMES = {
   nws: 'NWS location lookup', grid: 'NWS forecast grid', obs: 'NWS station observation',
   alerts: 'NWS alerts', om: 'Open-Meteo forecast', aq: 'Open-Meteo air quality', climo: 'Open-Meteo 30-year archive',
   ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
+  pastObs: 'Past station measurements (IEM)', pastAlerts: 'Past NWS alerts (IEM)',
 };
 export const HISTORY_DAYS = 30;
 
@@ -346,32 +347,77 @@ export const dayKeyOf = (t, tz) => { const p = localParts(t, tz); return `${p.y}
  * local day: peak (with full breakdown), low, hours per band, and a compact
  * hourly record. Used for history and for looking up any past date.
  */
+/**
+ * Lay what the station measured in hour t over the model's conditions: the
+ * station wins for everything it reports. No gust reported means no gusts.
+ * Measured "no rain" beats the model's rain; a station without a rain gauge
+ * leaves the model's amount.
+ */
+function applyPastObs(fc, ob, prevOb, label) {
+  const c = fc.conditions, src = fc.src;
+  const take = (key, v) => { if (v != null && Number.isFinite(v)) { c[key] = v; src[key] = label; } };
+  take('tempF', ob.tempF);
+  take('dewPointF', ob.dewPointF);
+  take('windMph', ob.windMph);
+  if (ob.windMph != null) take('gustMph', Math.max(ob.gustMph ?? ob.windMph, ob.windMph));
+  take('visibilityMi', ob.visibilityMi);
+  take('skyPct', ob.skyPct);
+  if (src.tempF === label) {
+    const rh = ob.rh ?? (c.dewPointF != null ? rhFromDewPoint(c.tempF, c.dewPointF) : null);
+    c.feelsLikeF = feelsLikeF(c.tempF, rh, c.windMph);
+    src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
+  }
+  if (ob.precipIn != null) {
+    c.precipRateIn = Math.max(ob.precipIn, ob.impliedRateIn || 0);
+    src.precipRateIn = `${label}, rain gauge${ob.impliedRateIn > ob.precipIn ? ' and reported intensity' : ''}`;
+  } else if (ob.impliedRateIn > (c.precipRateIn ?? 0)) {
+    c.precipRateIn = ob.impliedRateIn;
+    src.precipRateIn = `${label}, reported intensity`;
+  }
+  if (ob.types?.length) { c.precipTypes = ob.types; src.precipTypes = label; }
+  if (ob.thunder) { c.thunderPct = 100; src.thunderPct = `${label} reported thunder`; }
+  if (ob.pressureMb != null && prevOb?.pressureMb != null) {
+    c.pressureChange3hMb = ob.pressureMb - prevOb.pressureMb;
+    src.pressureChange3hMb = `${label} pressure trend`;
+  }
+}
+
 export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for this hour.', beforeDay = null } = {}) {
   const days = new Map();
+  const obsLabel = snap.pastObsStation ? `Station ${snap.pastObsStation} (measured)` : 'Station (measured)';
   for (let t = Math.ceil(fromT / HOUR) * HOUR; t < toT; t += HOUR) {
     const day = dayKeyOf(t, tz);
     if (beforeDay && day >= beforeDay) continue;
     const fc = forecastConditions(snap, t);
-    fc.conditions.alerts = [];
+    const ob = snap.pastObs?.get(t);
+    if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
+    fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same floors as live ones
     const r = computeImpact(fc.conditions, { at: t });
     if (r.missing.includes('thermal')) continue; // no data for this hour
-    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [] });
+    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
     const d = days.get(day);
     d.n++;
+    d.last = t;
+    if (ob) d.measured++;
     // Compact hourly record (for zooming into a day): time, score, band, top 3 factors as [key, points].
     d.hourly.push({
       t, s: Math.round(r.score * 10) / 10, b: r.band.key,
       top: r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
         .map((f) => [f.key, Math.round(f.points * 10) / 10]),
+      ...(r.floorApplied ? { f: r.floor.alert.event } : {}),
     });
     d.counts[r.band.key] = (d.counts[r.band.key] || 0) + 1;
     if (!d.peak || r.score > d.peak.r.score) d.peak = { t, r, fc };
     if (!d.low || r.score < d.low.score) d.low = { t, score: r.score, band: r.band.key };
   }
   return [...days.values()].filter((d) => d.n >= 20).map((d) => ({
-    day: d.day, hours: d.n, counts: d.counts,
+    day: d.day, hours: d.n, counts: d.counts, measuredHours: d.measured,
+    // NWS watches, warnings and advisories that covered any part of the day
+    alerts: (snap.pastAlerts || []).filter((a) => Date.parse(a.onset) < d.last + HOUR && Date.parse(a.ends) > d.first)
+      .map((a) => ({ event: a.event, onset: a.onset, ends: a.ends })),
     peak: {
       t: d.peak.t, hour: localParts(d.peak.t, tz).h, score: d.peak.r.score, raw: d.peak.r.raw, band: d.peak.r.band.key,
+      floor: d.peak.r.floorApplied ? { floor: d.peak.r.floor.floor, event: d.peak.r.floor.alert.event } : null,
       factors: d.peak.r.factors.map((f) => slimFactor(f, d.peak.fc.src, reason)),
     },
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
@@ -498,6 +544,7 @@ export function buildReport(snap, now = Date.now()) {
       lat: snap.lat, lon: snap.lon,
       label: snap.place?.city ? `${snap.place.city}, ${snap.place.state}` : `${snap.lat.toFixed(3)}, ${snap.lon.toFixed(3)}`,
       office: snap.place?.office || null, station: snap.station || null, timeZone: tz,
+      nearestStation: snap.station?.id || snap.stationList?.[0]?.id || null,
     },
     impact, anomaly, hourly, alerts, sources,
     conditions: cur.conditions,

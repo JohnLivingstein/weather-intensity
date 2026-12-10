@@ -356,3 +356,5 @@ body.fs-open { overflow: hidden; }
 .day-detail .day-hours { height: 150px; margin: 6px 0 4px; }
 .lookup-note { font-size: 13px; color: var(--text-3); margin: 6px 0 0; }
 #lookup-result { margin-bottom: 12px; }
+.day-alerts { margin: 4px 0; font-size: 14px; color: var(--text); }
+.day-alerts strong { color: var(--text); }

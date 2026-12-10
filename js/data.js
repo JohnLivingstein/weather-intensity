@@ -16,7 +16,10 @@ const HOUR = 3600e3;
 /* ------------------------------------------------------------------ */
 
 export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeoutMs = 20000 } = {}) {
-  return async function getJSON(url, accept) {
+  const getJSON = (url, accept) => fetchAs(url, accept, 'json');
+  getJSON.text = (url) => fetchAs(url, null, 'text'); // for CSV downloads
+  return getJSON;
+  async function fetchAs(url, accept, kind) {
     const host = new URL(url).host;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -26,7 +29,7 @@ export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeou
         signal: ctrl.signal,
       });
       if (!res.ok) throw new Error(`${host} answered HTTP ${res.status}`);
-      return await res.json();
+      return kind === 'text' ? await res.text() : await res.json();
     } catch (e) {
       if (e.name === 'AbortError') throw new Error(`${host} timed out`);
       if (e instanceof TypeError) throw new Error(`${host} unreachable (offline?)`);
@@ -34,7 +37,7 @@ export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeou
     } finally {
       clearTimeout(timer);
     }
-  };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -457,6 +460,7 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     const obsP = getJSON(`${pp.observationStations}?limit=6`, GEO_JSON)
       .then(async (st) => {
         const stations = (st.features || []).map((f) => ({ id: f.properties.stationIdentifier, name: f.properties.name }));
+        snap.stationList = stations;
         const start = new Date(now - 4 * HOUR).toISOString().replace(/\.\d{3}Z$/, 'Z');
         for (const s of stations.slice(0, 3)) {
           try {
@@ -543,7 +547,23 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     }
   });
 
-  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart]);
+  // Past station measurements and alerts for the days history rebuilds.
+  const pastPart = nwsPart.then(async () => {
+    const stationId = snap.station?.id || snap.stationList?.[0]?.id;
+    const startMs = Math.floor(now / HOUR) * HOUR - (pastDays + 1) * 24 * HOUR;
+    const day = (t) => new Date(t).toISOString().slice(0, 10);
+    const [obs, alerts] = await Promise.allSettled([
+      stationId ? loadPastObs({ stationId, startMs, endMs: now, getJSON }) : Promise.resolve(null),
+      loadPastAlerts({ lat, lon, startDay: day(startMs), endDay: day(now + 24 * HOUR), getJSON }),
+    ]);
+    snap.pastObs = obs.status === 'fulfilled' ? obs.value : null;
+    snap.pastObsStation = stationId;
+    snap.pastAlerts = alerts.status === 'fulfilled' ? alerts.value : null;
+    if (obs.status === 'rejected') errors.pastObs = obs.reason?.message;
+    if (alerts.status === 'rejected') errors.pastAlerts = alerts.reason?.message;
+  });
+
+  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart]);
   return snap;
 }
 
@@ -562,7 +582,7 @@ const shiftDay = (day, n) => {
  * ago), plus past air quality where it exists (about 2022 on). Returns a
  * snapshot-shaped object the scoring code can use like a forecast.
  */
-export async function loadArchiveDay({ lat, lon, day, getJSON = makeGetJSON() }) {
+export async function loadArchiveDay({ lat, lon, day, stationId = null, getJSON = makeGetJSON() }) {
   const range = { start_date: shiftDay(day, -1), end_date: shiftDay(day, 1) };
   const common = { latitude: fix(lat), longitude: fix(lon), timeformat: 'unixtime', timezone: 'auto', ...range };
   const archUrl = 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({
@@ -571,7 +591,12 @@ export async function loadArchiveDay({ lat, lon, day, getJSON = makeGetJSON() })
     temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
   });
   const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({ ...common, hourly: 'us_aqi,uv_index' });
-  const [arch, aq] = await Promise.allSettled([getJSON(archUrl), getJSON(aqUrl)]);
+  const dayStart = Date.parse(`${day}T00:00:00Z`);
+  const [arch, aq, obs, alerts] = await Promise.allSettled([
+    getJSON(archUrl), getJSON(aqUrl),
+    stationId ? loadPastObs({ stationId, startMs: dayStart - 12 * HOUR, endMs: dayStart + 36 * HOUR, getJSON }) : Promise.resolve(null),
+    loadPastAlerts({ lat, lon, startDay: range.start_date, endDay: range.end_date, getJSON }),
+  ]);
   if (arch.status !== 'fulfilled') throw new Error(arch.reason?.message || 'the weather archive did not answer');
   const om = omSeries(arch.value);
   const aqSeries = aq.status === 'fulfilled' ? omSeries(aq.value) : null;
@@ -579,6 +604,130 @@ export async function loadArchiveDay({ lat, lon, day, getJSON = makeGetJSON() })
   return {
     lat, lon, om, aq: hasAq ? { series: aqSeries, current: null } : null, grid: null, obs: null, obsList: [],
     alerts: [], ens: null, timeZone: arch.value.timezone, fetchedAt: Date.parse(`${day}T12:00:00Z`),
-    errors: hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' },
+    pastObs: obs.status === 'fulfilled' ? obs.value : null, pastObsStation: stationId,
+    pastAlerts: alerts.status === 'fulfilled' ? alerts.value : null,
+    errors: {
+      ...(hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' }),
+      ...(obs.status === 'rejected' ? { pastObs: obs.reason?.message } : {}),
+      ...(alerts.status === 'rejected' ? { pastAlerts: alerts.reason?.message } : {}),
+    },
   };
+}
+
+/* ------------------------------------------------------------------ */
+/* Past station measurements and past NWS alerts (Iowa Environmental Mesonet) */
+/* ------------------------------------------------------------------ */
+// The model archives smooth out small storms (a thunderstorm can vanish in a
+// 30 km grid cell), so past hours also use what the nearest station actually
+// measured, and past NWS watches/warnings/advisories set the same floors the
+// live score uses. Both come from the free IEM archives (Iowa State University).
+const IEM = 'https://mesonet.agron.iastate.edu';
+
+/** NWS station id (e.g. KCFS) → IEM's id (CFS) for contiguous-US airports. */
+export function iemStationId(id) {
+  return id && /^K[A-Z0-9]{3}$/.test(id) ? id.slice(1) : id;
+}
+
+const METAR_RATE = { // liquid in/hr implied by a reported intensity (as for live observations)
+  rain: { light: 0.03, moderate: 0.2, heavy: 0.4 },
+  drizzle: { light: 0.005, moderate: 0.01, heavy: 0.02 },
+  snow: { light: 0.02, moderate: 0.05, heavy: 0.1 },
+};
+
+/** METAR present-weather codes (e.g. "+TSRA BR", "-FZDZ", "VCTS") → types, thunder, implied rate. */
+export function parseMetarWeather(codes) {
+  const out = { types: [], thunder: false, impliedRateIn: 0 };
+  for (let tok of String(codes || '').trim().split(/\s+/)) {
+    if (!tok) continue;
+    const intensity = tok[0] === '+' ? 'heavy' : tok[0] === '-' ? 'light' : 'moderate';
+    tok = tok.replace(/^[+-]/, '');
+    const vicinity = tok.startsWith('VC');
+    tok = tok.replace(/^VC/, '');
+    if (tok.includes('TS')) out.thunder = true;
+    if (vicinity || /^(BL|DR)/.test(tok)) continue; // nearby or blowing: not falling here
+    const freezing = tok.includes('FZ');
+    const add = (type, table) => {
+      if (!out.types.includes(type)) out.types.push(type);
+      out.impliedRateIn = Math.max(out.impliedRateIn, table[intensity]);
+    };
+    if (/(RA|DZ)/.test(tok)) add(freezing ? 'freezingRain' : 'rain', tok.includes('DZ') && !tok.includes('RA') ? METAR_RATE.drizzle : METAR_RATE.rain);
+    if (/PL/.test(tok)) add('sleet', METAR_RATE.snow);
+    if (/(SN|SG|IC|GS)/.test(tok)) add('snow', METAR_RATE.snow);
+    if (/(GR|UP)/.test(tok)) add('rain', METAR_RATE.rain);
+  }
+  return out;
+}
+
+const SKY_PCT = { SKC: 0, CLR: 0, NSC: 0, FEW: 19, SCT: 44, BKN: 75, OVC: 100, VV: 100 };
+
+/** IEM ASOS CSV → Map(hour start ms → that hour's measurements). */
+export function parsePastObs(csv) {
+  const lines = String(csv).trim().split(/\r?\n/).filter((l) => l && !l.startsWith('#'));
+  if (lines.length < 2) return new Map();
+  const head = lines[0].split(',');
+  const col = (name) => head.indexOf(name);
+  const C = Object.fromEntries(['valid', 'tmpf', 'dwpf', 'relh', 'sknt', 'gust', 'vsby', 'wxcodes', 'alti', 'mslp', 'p01i', 'skyc1', 'skyc2', 'skyc3'].map((k) => [k, col(k)]));
+  const num = (v) => (v == null || v === '' || v === 'null' || v === 'M' ? null : Number(v));
+  const hours = new Map();
+  for (const line of lines.slice(1)) {
+    const f = line.split(',');
+    const t = Date.parse(`${f[C.valid].replace(' ', 'T')}:00Z`);
+    if (!Number.isFinite(t)) continue;
+    const hourStart = Math.floor(t / HOUR) * HOUR;
+    if (!hours.has(hourStart)) hours.set(hourStart, { reports: [] });
+    hours.get(hourStart).reports.push({
+      t, tempF: num(f[C.tmpf]), dewPointF: num(f[C.dwpf]), rh: num(f[C.relh]),
+      windMph: num(f[C.sknt]) == null ? null : num(f[C.sknt]) * 1.1507794,
+      gustMph: num(f[C.gust]) == null ? null : num(f[C.gust]) * 1.1507794,
+      visibilityMi: num(f[C.vsby]), wx: f[C.wxcodes] === 'null' ? '' : f[C.wxcodes] || '',
+      pressureMb: num(f[C.mslp]) ?? (num(f[C.alti]) == null ? null : num(f[C.alti]) * 33.8639),
+      precipIn: num(f[C.p01i]),
+      sky: Math.max(-1, ...[f[C.skyc1], f[C.skyc2], f[C.skyc3]].map((c) => SKY_PCT[c] ?? -1)),
+    });
+  }
+  const out = new Map();
+  for (const [hourStart, { reports }] of hours) {
+    reports.sort((a, b) => a.t - b.t);
+    const last = (k) => { for (let i = reports.length - 1; i >= 0; i--) if (reports[i][k] != null) return reports[i][k]; return null; };
+    const vals = (k) => reports.map((r) => r[k]).filter((v) => v != null);
+    const wx = parseMetarWeather(reports.map((r) => r.wx).join(' '));
+    const gusts = vals('gustMph'), vis = vals('visibilityMi'), pcp = vals('precipIn'), sky = vals('sky').filter((v) => v >= 0);
+    out.set(hourStart, {
+      tempF: last('tempF'), dewPointF: last('dewPointF'), rh: last('rh'), windMph: last('windMph'),
+      gustMph: gusts.length ? Math.max(...gusts) : null, visibilityMi: vis.length ? Math.min(...vis) : null,
+      precipIn: pcp.length ? Math.max(...pcp) : null, pressureMb: last('pressureMb'),
+      skyPct: sky.length ? Math.max(...sky) : null, ...wx,
+    });
+  }
+  return out;
+}
+
+/** The station's measurements from startMs to endMs (one CSV request). */
+export async function loadPastObs({ stationId, startMs, endMs, getJSON }) {
+  const a = new Date(startMs), b = new Date(endMs);
+  const p = new URLSearchParams({
+    station: iemStationId(stationId), tz: 'Etc/UTC', format: 'onlycomma', latlon: 'no', missing: 'null', trace: '0.0001', direct: 'no',
+    year1: a.getUTCFullYear(), month1: a.getUTCMonth() + 1, day1: a.getUTCDate(), hour1: a.getUTCHours(),
+    year2: b.getUTCFullYear(), month2: b.getUTCMonth() + 1, day2: b.getUTCDate(), hour2: b.getUTCHours(),
+  });
+  for (const d of ['tmpf', 'dwpf', 'relh', 'sknt', 'gust', 'vsby', 'wxcodes', 'alti', 'mslp', 'p01i', 'skyc1', 'skyc2', 'skyc3']) p.append('data', d);
+  p.append('report_type', '3'); // routine reports
+  p.append('report_type', '4'); // specials (sudden changes, e.g. a storm arriving)
+  const url = `${IEM}/cgi-bin/request/asos.py?${p}`;
+  // The archive asks clients to slow down when busy (HTTP 429/503): wait and retry twice.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return parsePastObs(await getJSON.text(url));
+    } catch (e) {
+      if (attempt >= 2 || !/HTTP (429|503)/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+    }
+  }
+}
+
+/** Past NWS watches, warnings and advisories that covered this point (VTEC events). */
+export async function loadPastAlerts({ lat, lon, startDay, endDay, getJSON }) {
+  const j = await getJSON(`${IEM}/json/vtec_events_bypoint.py?` + new URLSearchParams({ lat: fix(lat), lon: fix(lon), sdate: startDay, edate: endDay }));
+  return (j.events || []).filter((e) => e.name && e.issue && e.expire)
+    .map((e) => ({ event: e.name, onset: e.issue, ends: e.expire, source: 'IEM' }));
 }

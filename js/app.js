@@ -803,7 +803,12 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
+const HISTORY_REV = 2; // 2: past hours use station measurements and past NWS alerts
+const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
+
 function pastDaysNeeded(lat, lon) {
+  // Days saved before the current way of rebuilding history get rebuilt once (the last 92 days).
+  if (Number(localStorage.getItem(historyRevKey(lat, lon)) || 1) < HISTORY_REV) return 92;
   const saved = readSavedHistory(lat, lon);
   let gap = false;
   for (let i = 1; i <= 90 && !gap; i++) if (!saved[localDayKey(Date.now() - i * 86400e3)]) gap = true;
@@ -812,7 +817,10 @@ function pastDaysNeeded(lat, lon) {
   return Date.now() - last < 12 * HOUR ? 3 : 92;
 }
 function markBackfill(lat, lon) {
-  try { localStorage.setItem(backfillKey(lat, lon), String(Date.now())); } catch { /* ignore */ }
+  try {
+    localStorage.setItem(backfillKey(lat, lon), String(Date.now()));
+    localStorage.setItem(historyRevKey(lat, lon), String(HISTORY_REV));
+  } catch { /* ignore */ }
 }
 
 function slimDay(d) {
@@ -821,9 +829,12 @@ function slimDay(d) {
     .map((f) => [f.key, round1(f.points)]);
   return {
     day: d.day, hours: d.hours, counts: d.counts, slim: true,
-    peak: { t: d.peak.t, score: round1(d.peak.score), band: d.peak.band, top },
+    peak: { t: d.peak.t, score: round1(d.peak.score), raw: d.peak.raw != null ? round1(d.peak.raw) : undefined, band: d.peak.band, top, floor: d.peak.floor || undefined },
     low: { t: d.low.t, score: round1(d.low.score), band: d.low.band },
-    hourlyS: d.hourly?.length ? { t0: d.hourly[0].t, s: d.hourly.map((x) => x.s) } : d.hourlyS,
+    alerts: d.alerts?.length ? d.alerts : undefined,
+    hourlyS: d.hourly?.length
+      ? { t0: d.hourly[0].t, s: d.hourly.map((x) => x.s), ...(d.hourly.some((x) => x.f) ? { f: d.hourly.map((x) => x.f || null) } : {}) }
+      : d.hourlyS,
   };
 }
 
@@ -865,11 +876,12 @@ function hourlyItems(d, tz) {
   const e = d.entry;
   const hrs = e.hourly?.length
     ? e.hourly.map((x) => ({ t: x.t, s: x.s, b: x.b, top: x.top || [] }))
-    : (e.hourlyS?.s || []).map((v, i) => ({ t: e.hourlyS.t0 + i * HOUR, s: v, b: bandFor(v).key, top: [] }));
+    : (e.hourlyS?.s || []).map((v, i) => ({ t: e.hourlyS.t0 + i * HOUR, s: v, b: bandFor(v).key, top: [], f: e.hourlyS.f?.[i] || null }));
   return hrs.map((x) => {
     const band = BANDS.find((b) => b.key === x.b) || BANDS[0];
     return {
-      t: x.t, day: e.day, dayLabel: d.label, isNow: false, score: x.s, bandKey: band.key, bandLabel: band.label, floor: null,
+      t: x.t, day: e.day, dayLabel: d.label, isNow: false, score: x.s, bandKey: band.key, bandLabel: band.label,
+      floor: x.f ? { event: x.f } : null,
       longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }),
       hourLabel: timeFmt(x.t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase()),
       top: x.top.map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts })),
@@ -934,6 +946,12 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
     close));
   const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
   if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
+  if (e.alerts?.length) {
+    const span = (a) => `${timeFmt(Date.parse(a.onset), tz, { hour: 'numeric', minute: '2-digit' })}–${timeFmt(Date.parse(a.ends), tz, { hour: 'numeric', minute: '2-digit' })}`;
+    panel.append(h('p', { class: 'day-alerts' }, h('strong', {}, 'NWS alerts that day: '),
+      e.alerts.map((a) => `${a.event} ${span(a)}`).join(' · ')));
+  }
+  if (e.peak.floor) panel.append(h('p', { class: 'day-alerts' }, `The peak was raised to ${e.peak.floor.floor} by the ${e.peak.floor.event} (weather alone: ${fmt(e.peak.raw, 1)}).`));
   if (note) panel.append(h('p', { class: 'lookup-note' }, note));
 
   // Hour by hour (tap a bar for its score and top factors).
@@ -946,7 +964,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
     renderChart(host, tip, items);
   }
   if (e.peak.factors) {
-    appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
+    appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: e.peak.floor || null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
   } else {
     panel.append(h('h3', {}, `Biggest factors at ${d.peakAt}`));
     panel.append(h('ul', { class: 'rows' }, d.top.map((f) => h('li', { class: 'row' },
@@ -960,7 +978,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v2:${lat.toFixed(1)},${lon.toFixed(1)}`;
+const lookupKey = (lat, lon) => `wi-lookup-v3:${lat.toFixed(1)},${lon.toFixed(1)}`; // v3: station measurements + past alerts
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
@@ -1006,9 +1024,7 @@ async function lookUpDay(day) {
   }
 
   const show = (entry) => {
-    renderDayRecord($('lookup-result'), historyItem(entry, tz), tz, {
-      note: 'Rebuilt from the ERA5 weather archive (a model of past weather, not station measurements). It has no visibility; air quality only exists from about 2022.',
-    });
+    renderDayRecord($('lookup-result'), historyItem(entry, tz), tz, { note: entry.note || 'Rebuilt from the ERA5 weather archive.' });
   };
   let cache = {};
   try { cache = JSON.parse(localStorage.getItem(lookupKey(r.location.lat, r.location.lon)) || '{}'); } catch { /* ignore */ }
@@ -1016,7 +1032,8 @@ async function lookUpDay(day) {
 
   lookupMessage(`Looking up ${timeFmt(Date.parse(`${day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}…`);
   try {
-    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, getJSON: makeGetJSON() });
+    const stationId = r.location.nearestStation || r.location.station?.id || null;
+    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, getJSON: makeGetJSON() });
     const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
       : key === 'airQuality' || key === 'uv' ? 'No air-quality record for that date (records start around 2022).'
         : 'No record for this hour.');
@@ -1027,6 +1044,13 @@ async function lookUpDay(day) {
       return;
     }
     for (const f of entry.peak.factors) if (f.source) f.source = f.source.replaceAll('Open-Meteo model', 'ERA5 weather archive');
+    const parts = [];
+    parts.push(entry.measuredHours
+      ? `Measured at station ${stationId} for ${entry.measuredHours} of ${entry.hours} hours; the ERA5 weather archive fills in the rest.`
+      : `No station measurements${snap.errors.pastObs ? ` (${snap.errors.pastObs})` : ' for that date'}; rebuilt from the ERA5 weather archive (a model of past weather, which can miss small storms).`);
+    parts.push(snap.pastAlerts ? 'NWS alerts from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
+    if (snap.errors.aq) parts.push('No air-quality record that far back.');
+    entry.note = parts.join(' ');
     cache[day] = entry;
     const keys = Object.keys(cache);
     for (const k of keys.slice(0, Math.max(0, keys.length - LOOKUP_CACHE_MAX))) delete cache[k];
