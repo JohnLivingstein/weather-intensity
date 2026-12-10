@@ -424,9 +424,32 @@ function init() {
   refresh();
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
-    navigator.serviceWorker.register('sw.js').catch(() => { /* app still works online */ });
+    // When a new version of the app takes over this page, reload once so the
+    // update shows on this open rather than the next. Skipped on the very
+    // first install, when there was no older version to replace.
+    const hadController = !!navigator.serviceWorker.controller;
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || reloading) return;
+      reloading = true;
+      location.reload();
+    });
+    navigator.serviceWorker.register('sw.js')
+      .then((reg) => { swRegistration = reg; })
+      .catch(() => { /* app still works online */ });
   }
 }
+
+// Home-screen apps resumed from the background don't reload, so ask for a
+// newer version whenever the app comes back into view (at most every 5 min).
+let swRegistration = null;
+let lastUpdateCheck = Date.now();
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState !== 'visible' || !swRegistration) return;
+  if (Date.now() - lastUpdateCheck < 5 * 60e3) return;
+  lastUpdateCheck = Date.now();
+  swRegistration.update().catch(() => { /* offline: try next time */ });
+});
 
 init();
 

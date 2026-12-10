@@ -1,7 +1,10 @@
-// Service worker: keeps the app shell on the phone so it opens instantly and
-// works offline. Weather data is never cached here (the app saves its last
-// result itself); API requests go straight to the network.
-const VERSION = 'wi-shell-v3';
+// Service worker: keeps the app on the phone so it opens instantly and works
+// offline. Each release is one versioned set of files: bump VERSION whenever
+// any file the app loads changes. The page reloads itself once when a new
+// version takes over (see js/app.js), so updates show on the first open.
+// Weather data is never cached here (the app saves its last result itself);
+// API requests go straight to the network.
+const VERSION = 'wi-shell-v4';
 const SHELL = [
   './',
   'index.html',
@@ -19,7 +22,13 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  event.waitUntil(caches.open(VERSION).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache, so a new version never
+  // stores a stale copy of a file from the previous one.
+  event.waitUntil(
+    caches.open(VERSION)
+      .then((c) => c.addAll(SHELL.map((url) => new Request(url, { cache: 'reload' }))))
+      .then(() => self.skipWaiting()),
+  );
 });
 
 self.addEventListener('activate', (event) => {
@@ -30,7 +39,8 @@ self.addEventListener('activate', (event) => {
   );
 });
 
-// Stale-while-revalidate for our own files: answer from cache at once, update in the background.
+// App files: answer from this version's cache (all files from the same release).
+// Anything else on this site (e.g. METHODOLOGY.html): network first, cache as fallback.
 self.addEventListener('fetch', (event) => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -41,14 +51,11 @@ self.addEventListener('fetch', (event) => {
     const cache = await caches.open(VERSION);
     const cached = await cache.match(req, { ignoreSearch: true }) ||
       (req.mode === 'navigate' ? await cache.match('index.html') : undefined);
-    const network = fetch(req).then((res) => {
-      if (res && res.ok && res.type === 'basic') cache.put(req, res.clone());
-      return res;
-    }).catch(() => undefined);
-    if (cached) {
-      event.waitUntil(network);
-      return cached;
+    if (cached) return cached;
+    try {
+      return await fetch(req);
+    } catch {
+      return new Response('Offline', { status: 503, statusText: 'Offline' });
     }
-    return (await network) || new Response('Offline', { status: 503, statusText: 'Offline' });
   })());
 });

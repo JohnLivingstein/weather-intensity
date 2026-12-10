@@ -30,6 +30,8 @@ Open **https://johnlivingstein.github.io/weather-intensity/** on your phone, the
 
 Without location permission the app uses the fallback point 43.6282, −83.5572 and says so at the top.
 
+**Updates install themselves.** When a new version is published, the app downloads it the next time you open it and reloads once onto it, usually within a few seconds.
+
 ## Data sources (all free, no keys)
 
 National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone).
@@ -56,6 +58,6 @@ python -m http.server 8765           # serve locally, then open http://localhost
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |
 | `tests/` | Unit tests and sample scenarios. |
 
-When you change any file the app loads, bump `VERSION` in `sw.js` so installed copies pick up the change.
+When you change any file the app loads, bump `VERSION` in `sw.js`. Installed copies fetch the new version on their next open (or when resumed) and reload onto it once.
 
 Not an official warning service. Always follow NWS warnings.
