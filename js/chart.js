@@ -42,9 +42,12 @@ function niceStep(yMax) {
  *          floor:object|null, isNow:boolean, day:string, dayLabel:string}[]} items
  * @returns {{yMax:number, show:(i:number)=>void, hide:()=>void}}
  */
-export function renderChart(host, tip, items) {
+export function renderChart(host, tip, items, opts = {}) {
+  // opts.fixedTip: the readout sits in its own panel (full screen) instead of floating over the chart.
+  // opts.placeholder: text for that panel when no hour is picked.
+  const fixedTip = !!opts.fixedTip;
   host.textContent = '';
-  tip.hidden = true;
+  if (fixedTip) { tip.className = 'chart-readout'; tip.textContent = opts.placeholder || ''; tip.hidden = false; } else tip.hidden = true;
   const W = Math.max(280, host.clientWidth || 340);
   const H = host.clientHeight || 220;
   const m = { l: 34, r: 6, t: 10, b: 24 };
@@ -87,13 +90,24 @@ export function renderChart(host, tip, items) {
     }
   }
 
-  // One column per hour, touching (slightly overlapped so no seams show between them).
+  // A week: one column per hour, touching (slightly overlapped so no seams show).
+  // A day or less (zoomed in): separate bars with rounded tops and a 2px gap.
+  const dense = n > 48;
+  const bw = dense ? slot : Math.max(3, Math.min(24, slot - 2));
   items.forEach((d, i) => {
     const top = Math.min(base - 1.5, y(d.score));
-    svg.append(el('rect', {
-      class: `col band-${d.bandKey}`, x: xOf(i).toFixed(2), y: top.toFixed(2),
-      width: (slot + (i < n - 1 ? 0.6 : 0)).toFixed(2), height: (base - top).toFixed(2),
-    }));
+    if (dense) {
+      svg.append(el('rect', {
+        class: `col band-${d.bandKey}`, x: xOf(i).toFixed(2), y: top.toFixed(2),
+        width: (slot + (i < n - 1 ? 0.6 : 0)).toFixed(2), height: (base - top).toFixed(2),
+      }));
+    } else {
+      const x = xOf(i) + (slot - bw) / 2, r = Math.min(4, base - top, bw / 2);
+      svg.append(el('path', {
+        class: `col band-${d.bandKey}`,
+        d: `M${x},${base}V${top + r}Q${x},${top} ${x + r},${top}H${x + bw - r}Q${x + bw},${top} ${x + bw},${top + r}V${base}Z`,
+      }));
+    }
   });
 
   // Uncertainty band: where the forecast runs say the score is likely to land.
@@ -114,11 +128,20 @@ export function renderChart(host, tip, items) {
     svg.append(el('path', { class: 'range-top', d: top }));
   }
 
-  // Day dividers and day names (centred under each day when there is room).
+  // Hour labels when zoomed into a day; otherwise day dividers and day names.
+  if (!dense) {
+    const every = slot >= 30 ? 1 : slot >= 15 ? 2 : 3;
+    items.forEach((d, i) => {
+      if (i % every !== 0 && !d.isNow) return;
+      const t = el('text', { class: d.isNow ? 'now-label' : 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
+      t.textContent = d.isNow ? 'Now' : d.hourLabel || '';
+      svg.append(t);
+    });
+  }
   let start = 0;
   const label = (from, to) => {
     const width = (to - from) * slot;
-    if (width < 22) return;
+    if (!dense || width < 22) return;
     const t = el('text', { class: from === 0 ? 'now-label' : 'axis-label', x: xOf(from) + width / 2, y: H - 6, 'text-anchor': 'middle' });
     t.textContent = from === 0 ? 'Today' : items[from].dayLabel;
     svg.append(t);
@@ -150,7 +173,7 @@ export function renderChart(host, tip, items) {
     dot.setAttribute('class', `cross-dot band-${d.bandKey}`);
 
     tip.textContent = '';
-    tip.className = `chart-tip band-${d.bandKey}`;
+    tip.className = `${fixedTip ? 'chart-readout' : 'chart-tip'} band-${d.bandKey}`;
     const v = document.createElement('div');
     v.className = 'tip-val';
     v.textContent = `${Math.floor(d.score)}`;
@@ -178,6 +201,7 @@ export function renderChart(host, tip, items) {
       tip.append(r);
     }
     tip.hidden = false;
+    if (fixedTip) return;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     const left = Math.max(0, Math.min(W - tw, cx - tw / 2));
     tip.style.left = `${left + host.offsetLeft}px`;
@@ -185,7 +209,7 @@ export function renderChart(host, tip, items) {
   };
   const hide = () => {
     current = -1;
-    tip.hidden = true;
+    if (fixedTip) { tip.className = 'chart-readout'; tip.textContent = opts.placeholder || ''; } else tip.hidden = true;
     cross.setAttribute('visibility', 'hidden');
     dot.setAttribute('visibility', 'hidden');
   };

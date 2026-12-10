@@ -274,3 +274,50 @@ button { font: inherit; color: inherit; }
 .foot .version { color: var(--text-2); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- Full-screen 7-day chart ---------- */
+.icon-btn-sm { width: 40px; height: 40px; margin-left: auto; }
+.card-head .outlook-peak { flex-basis: 100%; }
+body.fs-open { overflow: hidden; }
+.fs {
+  position: fixed; inset: 0; z-index: 50; background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; gap: 10px;
+  padding: calc(env(safe-area-inset-top, 0px) + 10px) calc(env(safe-area-inset-right, 0px) + 14px)
+           calc(env(safe-area-inset-bottom, 0px) + 12px) calc(env(safe-area-inset-left, 0px) + 14px);
+  overscroll-behavior: contain;
+}
+.fs[hidden] { display: none; }
+.fs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.fs-titles h2 { font-size: 22px; }
+.fs-zoom { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; flex: none; }
+.fs-zoom::-webkit-scrollbar { display: none; }
+.fs-chip {
+  flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 52px; min-height: 48px;
+  padding: 6px 8px; border-radius: 12px; border: 1px solid var(--hair); background: var(--surface-2); cursor: pointer;
+}
+.fs-chip .swatch { width: 70%; height: 4px; border-radius: 2px; }
+.fs-chip.band-none .swatch { background: var(--text-3); }
+.fs-chip-name { font-size: 13px; font-weight: 700; }
+.fs-chip-sub { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fs-chip[aria-pressed="true"] { border: 2px solid var(--text); background: var(--surface); }
+.fs-main { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.fs-chart { flex: 1 1 auto; min-height: 160px; height: auto; }
+.fs-side { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.chart-readout {
+  min-height: 96px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--hair);
+  font-size: 14px; color: var(--text-2);
+}
+.chart-readout .tip-val { font-size: 30px; font-weight: 800; color: var(--text); line-height: 1.1; }
+.chart-readout .tip-key { display: inline-block; width: 14px; height: 4px; border-radius: 2px; background: var(--band); vertical-align: middle; margin-right: 6px; }
+.chart-readout > div:nth-child(2) { color: var(--text); font-weight: 600; }
+.fs-legend { margin: 0; font-size: 12px; gap: 4px 10px; }
+/* Landscape phones: chart on the left, readout and key on the right */
+@media (orientation: landscape) and (max-height: 560px) {
+  .fs { gap: 6px; }
+  .fs-titles h2 { font-size: 18px; }
+  .fs-main { flex-direction: row; }
+  .fs-side { width: 32%; max-width: 280px; overflow-y: auto; }
+  .fs-chart { min-height: 0; }
+  .fs-side > * { flex: none; }            /* don't squash: the side panel scrolls instead */
+  .chart-readout { min-height: 0; }
+}

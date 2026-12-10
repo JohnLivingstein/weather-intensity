@@ -325,7 +325,7 @@ function renderOutlook(r) {
   const tz = r.location.timeZone;
   const dayKey = (t) => { const p = localParts(t, tz); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
   const nowItem = {
-    longLabel: 'Now', isNow: true, t: r.generatedAt, day: dayKey(r.generatedAt), dayLabel: 'Today',
+    longLabel: 'Now', isNow: true, t: r.generatedAt, day: dayKey(r.generatedAt), dayLabel: 'Today', hourLabel: 'Now',
     score: r.impact.score, bandKey: r.impact.band.key, bandLabel: r.impact.band.label,
     floor: r.impact.floorApplied ? { event: r.impact.floor.alert.event } : null,
     top: r.impact.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3),
@@ -335,12 +335,14 @@ function renderOutlook(r) {
     return {
       longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false, t: x.t,
       day: dayKey(x.t), dayLabel: timeFmt(x.t, tz, { weekday: 'short' }),
+      hourLabel: timeFmt(x.t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase()),
       score: x.score, bandKey: band.key, bandLabel: band.label, floor: x.floor, top: x.top || [], missing: x.missing || [],
       lo: x.lo, hi: x.hi,
     };
   })];
   lastChartItems = items;
   drawChart(items);
+  if (fsOpen) renderFullscreen();
 
   const peakIdx = items.reduce((a, d, i) => (i > 0 && d.score > items[a].score ? i : a), 1);
   const peak = items[peakIdx];
@@ -361,15 +363,21 @@ function renderOutlook(r) {
 
 let openDay = null; // day key whose panel is open
 /** One tile per day showing that day's peak. Tapping a tile opens the day's breakdown and marks its peak on the chart. */
-function renderDays(items, r) {
-  const box = $('days');
-  box.textContent = '';
+/** Split outlook items into calendar days: { day, label, peak, first, last } (indexes into items). */
+function groupDays(items) {
   const groups = [];
   items.forEach((d, i) => {
     const g = groups[groups.length - 1];
     if (!g || g.day !== d.day) groups.push({ day: d.day, label: i === 0 ? 'Today' : d.dayLabel, peak: i, first: i, last: i });
     else { g.last = i; if (d.score > items[g.peak].score) g.peak = i; }
   });
+  return groups;
+}
+
+function renderDays(items, r) {
+  const box = $('days');
+  box.textContent = '';
+  const groups = groupDays(items);
   for (const g of groups) {
     const p = items[g.peak];
     const btn = h('button', {
@@ -449,6 +457,82 @@ function renderDayDetail(g, items, r) {
       h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1)))))));
   }
   panel.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* Full-screen chart                                                   */
+/* ------------------------------------------------------------------ */
+let fsOpen = false;
+let fsZoom = 'week';   // 'week' or a day key
+let fsApi = null;
+const FS_HINT = 'Drag across the chart to read any hour. Tap a day above to zoom in.';
+
+function renderFullscreen() {
+  const items = lastChartItems;
+  const r = state.report;
+  if (!fsOpen || !items || !r) return;
+  const tz = r.location.timeZone;
+  const groups = groupDays(items);
+  if (fsZoom !== 'week' && !groups.some((g) => g.day === fsZoom)) fsZoom = 'week';
+
+  const zoom = $('fs-zoom');
+  zoom.textContent = '';
+  const chip = (key, label, sub, bandKey) => {
+    const b = h('button', { type: 'button', class: `fs-chip band-${bandKey}`, 'aria-pressed': String(fsZoom === key) },
+      h('span', { class: 'swatch' }), h('span', { class: 'fs-chip-name' }, label), sub ? h('span', { class: 'fs-chip-sub' }, sub) : null);
+    b.addEventListener('click', () => { fsZoom = key; renderFullscreen(); });
+    zoom.append(b);
+  };
+  const weekPeak = items.reduce((a, d, i) => (d.score > items[a].score ? i : a), 0);
+  chip('week', '7 days', String(shown(items[weekPeak].score)), items[weekPeak].bandKey);
+  for (const g of groups) {
+    const p = items[g.peak];
+    const pm = dayPlusMinus(g, r);
+    chip(g.day, g.label, `${shown(p.score)}${pm ? ` ±${pm}` : ''}`, p.bandKey);
+  }
+  zoom.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+
+  let sel = items, focus = null;
+  if (fsZoom === 'week') {
+    $('fs-title').textContent = 'Next 7 days';
+    $('fs-sub').textContent = `Peak ${shown(items[weekPeak].score)} (${items[weekPeak].bandLabel}) ${items[weekPeak].longLabel}`;
+  } else {
+    const g = groups.find((x) => x.day === fsZoom);
+    sel = items.slice(g.first, g.last + 1);
+    focus = g.peak - g.first;
+    const p = items[g.peak];
+    const rg = g.peak !== 0 ? (r.days || []).find((d) => d.day === g.day)?.range : null;
+    $('fs-title').textContent = g.label === 'Today' ? 'Today' : timeFmt(p.t, tz, { weekday: 'long', month: 'short', day: 'numeric' });
+    $('fs-sub').textContent = `Peak ${shown(p.score)} (${p.bandLabel}) ${g.peak === 0 ? 'right now' : `at ${timeFmt(p.t, tz, { hour: 'numeric' })}`}${rg ? ` · likely ${shown(rg.lo)}–${shown(rg.hi)}` : ''}`;
+  }
+  fsApi = renderChart($('fs-chart'), $('fs-readout'), sel, { fixedTip: true, placeholder: FS_HINT });
+  if (focus != null) fsApi.show(focus);
+}
+
+function openFullscreen() {
+  if (fsOpen || !lastChartItems) return;
+  fsOpen = true;
+  const fs = $('fs');
+  fs.hidden = false;
+  document.body.classList.add('fs-open');
+  const legend = $('fs-legend');
+  legend.textContent = '';
+  BANDS.forEach((b, i) => legend.append(h('li', { class: `band-${b.key}` }, h('span', { class: 'swatch' }), `${b.label} ${bandRange(i)}`)));
+  history.pushState({ wiFullscreen: true }, '');
+  // Hide the phone's browser bars where the browser allows it (Android); iPhone keeps the overlay.
+  if (fs.requestFullscreen && !document.fullscreenElement) fs.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  renderFullscreen();
+  $('fs-close').focus();
+}
+
+function closeFullscreen({ fromHistory = false } = {}) {
+  if (!fsOpen) return;
+  fsOpen = false;
+  $('fs').hidden = true;
+  document.body.classList.remove('fs-open');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  if (!fromHistory && history.state?.wiFullscreen) history.back();
+  $('outlook-expand').focus();
 }
 
 /** Say which factors the forecast doesn't reach later in the week (they count as 0 there). */
@@ -589,7 +673,7 @@ function wirePullToRefresh() {
   const THRESHOLD = 70;
   let startY = null, dist = 0;
   window.addEventListener('touchstart', (e) => {
-    if (window.scrollY > 0 || state.loading || e.touches.length !== 1) { startY = null; return; }
+    if (window.scrollY > 0 || state.loading || fsOpen || e.touches.length !== 1) { startY = null; return; }
     startY = e.touches[0].clientY; dist = 0;
     ptr.classList.add('dragging');
   }, { passive: true });
@@ -645,9 +729,20 @@ function initVersion() {
   }
 }
 
+function wireFullscreen() {
+  $('outlook-expand').addEventListener('click', openFullscreen);
+  $('fs-close').addEventListener('click', () => closeFullscreen());
+  window.addEventListener('popstate', () => closeFullscreen({ fromHistory: true })); // phone back button
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && fsOpen) closeFullscreen(); });
+  document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && fsOpen) closeFullscreen(); });
+  // Rotating the phone re-lays out the chart for the new shape.
+  screen.orientation?.addEventListener?.('change', () => setTimeout(renderFullscreen, 150));
+}
+
 function init() {
   initVersion();
   renderLegend();
+  wireFullscreen();
   wireToggle('impact-toggle', 'impact-detail');
   wireToggle('anomaly-toggle', 'anomaly-detail');
   wirePullToRefresh();
@@ -662,6 +757,7 @@ function init() {
     resizeTimer = setTimeout(() => {
       if (lastChartItems) drawChart(lastChartItems);
       if (historyDays.length && state.report) renderHistory(state.report);
+      if (fsOpen) renderFullscreen();
     }, 150);
   });
   document.addEventListener('visibilitychange', () => {
