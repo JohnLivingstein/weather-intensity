@@ -10,6 +10,8 @@ import {
 } from './data.js';
 
 const HOUR = 3600e3;
+export const OUTLOOK_HOURS = 168; // 7 days
+export const MODEL_VISIBILITY_HOURS = 48;
 const FRESH_OBS_MS = 90 * 60e3;
 const GRID = 'NWS forecast grid';
 const OM = 'Open-Meteo model';
@@ -50,7 +52,29 @@ function windowLabel(src, w) {
   return w && w.coverage < 0.9 ? `${src} (${Math.round(w.coverage * 12)} of 12 h available)` : src;
 }
 
-/** Conditions at time t from forecast sources only (used for the 24-h outlook). */
+/** Prefer the NWS grid's window total when it covers most of the 12 h, else the model's. */
+function windowAmount(gridW, omW, omWhat) {
+  const pick = (w, name) => (w ? { amount: w.amount, src: windowLabel(name, w) } : null);
+  const omName = omWhat ? `${OM} (${omWhat})` : OM;
+  if (gridW && gridW.coverage >= 0.75) return pick(gridW, GRID);
+  if (omW && omW.coverage >= 0.75) return pick(omW, omName);
+  return pick(gridW, GRID) || pick(omW, omName);
+}
+
+/** Model precipitation that falls as freezing rain or drizzle (WMO codes 56, 57, 66, 67) between t0 and t1. */
+function omFreezingSumBetween(om, t0, t1) {
+  if (!om || !om.precipitation || !om.weather_code) return null;
+  let sum = 0, n = 0;
+  for (let i = 0; i < om.times.length; i++) {
+    const end = om.times[i], start = end - HOUR;
+    if (start < t0 || end > t1 || om.precipitation[i] == null) continue;
+    n++;
+    if ([56, 57, 66, 67].includes(om.weather_code[i])) sum += om.precipitation[i];
+  }
+  return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+}
+
+/** Conditions at time t from forecast sources only (used for the 7-day outlook). */
 export function forecastConditions(snap, t) {
   const { grid, om, aq } = snap;
   const src = {};
@@ -68,7 +92,10 @@ export function forecastConditions(snap, t) {
     [gridValueAt(grid, 'apparentTemperature', t), GRID],
     [omT != null ? feelsLikeF(omT, omRH, omW) : null, OM],
   ));
-  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [omValueAt(om, 'visibility', t), OM]));
+  // Model visibility is only trusted for the first 2 days: further out it shows
+  // near-zero visibility in light snow and invents fog (see METHODOLOGY.md §5).
+  const modelVisOk = t - (snap.fetchedAt ?? t) <= MODEL_VISIBILITY_HOURS * HOUR;
+  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omValueAt(om, 'visibility', t) : null, OM]));
   const skyPct = set('skyPct', first([gridValueAt(grid, 'skyCover', t), GRID], [omValueAt(om, 'cloud_cover', t), OM]));
 
   const gw = gridWeatherAt(grid, t);
@@ -95,18 +122,18 @@ export function forecastConditions(snap, t) {
     if (code != null) { thunderPct = code >= 95 ? 100 : 0; src.thunderPct = `${OM} (storm yes/no)`; }
   }
 
+  // 12-hour accumulations around t. NWS only forecasts amounts ~3 days out, so
+  // past that (or where it covers too little of the window) use the model.
   const t0 = t - 6 * HOUR, t1 = t + 6 * HOUR;
-  const iceW = gridAmountBetween(grid, 'iceAccumulation', t0, t1);
-  const ice12hIn = iceW ? iceW.amount : null;
-  src.ice12hIn = iceW ? windowLabel(GRID, iceW) : null;
-  const snowG = gridAmountBetween(grid, 'snowfallAmount', t0, t1);
-  const snowO = snowG ? null : omSumBetween(om, 'snowfall', t0, t1);
-  const snow12hIn = (snowG || snowO)?.amount ?? null;
-  src.snow12hIn = snowG ? windowLabel(GRID, snowG) : snowO ? windowLabel(OM, snowO) : null;
-  const pG = gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1);
-  const pO = pG ? null : omSumBetween(om, 'precipitation', t0, t1);
-  const precip12hIn = (pG || pO)?.amount ?? null;
-  src.precip12hIn = pG ? windowLabel(GRID, pG) : pO ? windowLabel(OM, pO) : null;
+  const ice = windowAmount(gridAmountBetween(grid, 'iceAccumulation', t0, t1), omFreezingSumBetween(om, t0, t1), 'freezing-rain amount');
+  const snow = windowAmount(gridAmountBetween(grid, 'snowfallAmount', t0, t1), omSumBetween(om, 'snowfall', t0, t1));
+  const pcp = windowAmount(gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1), omSumBetween(om, 'precipitation', t0, t1));
+  const ice12hIn = ice?.amount ?? null;
+  src.ice12hIn = ice?.src ?? null;
+  const snow12hIn = snow?.amount ?? null;
+  src.snow12hIn = snow?.src ?? null;
+  const precip12hIn = pcp?.amount ?? null;
+  src.precip12hIn = pcp?.src ?? null;
 
   const aqi = set('aqi', first([omValueAt(aq?.series, 'us_aqi', t), AQ]));
   const uvIndex = set('uvIndex', first([omValueAt(aq?.series, 'uv_index', t), AQ]));
@@ -229,17 +256,19 @@ export function buildReport(snap, now = Date.now()) {
   anomaly.noClimatology = NO_CLIMATOLOGY;
   anomaly.localHour = lp.h;
 
-  // 24-hour outlook (next 24 whole hours)
+  // 7-day outlook (next 168 whole hours)
   const h0 = Math.floor(now / HOUR) * HOUR;
   const hourly = [];
-  for (let i = 1; i <= 24; i++) {
+  for (let i = 1; i <= OUTLOOK_HOURS; i++) {
     const t = h0 + i * HOUR;
     const fc = forecastConditions(snap, t);
     const r = computeImpact(fc.conditions, { at: t });
     const top = r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
       .map((f) => ({ key: f.key, label: f.label, points: f.points }));
+    const lp2 = localParts(t, tz);
     hourly.push({
-      t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
+      t, hour: lp2.h, day: `${lp2.y}-${String(lp2.m).padStart(2, '0')}-${String(lp2.d).padStart(2, '0')}`,
+      score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { level: r.floor.level, event: r.floor.alert.event } : null,
       missing: r.missing, top,
     });

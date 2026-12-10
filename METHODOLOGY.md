@@ -136,7 +136,7 @@ Impact shown = max( Σ w_i · s_i ,  highest floor in effect )
 ```
 
 - A floor only raises the score. If the weather already scores 120, a Warning leaves it at 120.
-- An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 24-hour chart from the hour it begins.
+- An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 7-day chart from the hour it begins.
 - Statements (e.g. Special Weather Statement) and alerts that are not about the weather (e.g. Child Abduction Emergency) have no floor.
 - When a floor is what sets the number, the app says so and still shows the weather-only score.
 
@@ -342,6 +342,19 @@ All sources are free and need no API keys.
 
 Feels-like is computed from the station's own temperature, humidity and wind with the NWS formulas.
 
+**The 7-day outlook** scores every hour for the next 168 hours from the forecasts alone, with the same formula. How far each forecast reaches decides where its numbers come from:
+
+| Factor | Source | How far ahead |
+|---|---|---|
+| Feels-like, wind, gusts, dew point, sky cover, thunder chance, precipitation type | NWS forecast grid | The whole week |
+| Precipitation rate, new snow, ice | NWS grid for about the first 3 days, then the Open-Meteo model. Model ice is the precipitation it forecasts as freezing rain or drizzle. | The whole week |
+| Pressure change | Open-Meteo model | The whole week |
+| Visibility | Open-Meteo model, **first 2 days only** | 2 days |
+| Air quality, UV | Open-Meteo Air Quality | About 4 days |
+
+- **Visibility stops after 2 days on purpose.** Further out, the model showed near-zero visibility in light snow (0.02 mi at 0.016 in/hr) and produced fog with no precipitation behind it. That would have added up to 10 points to those hours, so the app leaves it out.
+- **Past each limit the factor counts as 0.** Under the chart, the app says which factors stop and when.
+
 **Precipitation rate:**
 
 - The NWS grid gives an expected amount over a block of a few hours. The app turns it into an hourly rate.
@@ -361,5 +374,5 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 
 - **Two different datasets.** "Normal" comes from the ERA5 reanalysis, a smoothed 9–31 km model of the past, while "now" comes from a station or the NWS forecast. Reanalysis gusts in particular run higher than station gusts on calm days. This can add a few Anomaly points, read as "calmer than normal", on quiet days.
 - **Precipitation rate** comes from NWS forecast blocks unless a station is reporting precipitation, so a passing shower can be smoothed out.
-- **Anomaly is for this hour only.** The 24-hour chart shows the Impact Score.
+- **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

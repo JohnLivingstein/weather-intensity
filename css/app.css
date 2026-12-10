@@ -159,7 +159,25 @@ button { font: inherit; color: inherit; }
 }
 .chart .stripe-bg { fill: var(--band-apocalyptic); }
 .chart .stripe-fg { fill: var(--hazard); }
-.chart .bar.band-apocalyptic { fill: url(#wi-hazard); }
+.chart .bar.band-apocalyptic, .chart .col.band-apocalyptic { fill: url(#wi-hazard); }
+.chart .col { fill: var(--band); }
+.chart .day-sep { stroke: var(--text-3); stroke-width: 1; opacity: 0.6; shape-rendering: crispEdges; }
+.chart .crosshair { stroke: var(--text); stroke-width: 1.5; }
+.chart .cross-dot { fill: var(--band, var(--text)); stroke: var(--surface); stroke-width: 2; }
+.chart svg:focus { outline: none; }
+.chart svg:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 4px; }
+
+/* Daily peak tiles under the 7-day chart */
+.days { display: grid; grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); gap: 4px; margin-top: 10px; }
+.day {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 7px;
+  background: var(--surface-2); border: 1px solid var(--hair); border-radius: 10px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.day .swatch { width: 70%; height: 5px; border-radius: 3px; }
+.day-name { font-size: 12px; color: var(--text-2); font-weight: 600; }
+.day-peak { font-size: 18px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.day:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
 
 /* ---------- Breakdown ---------- */
 .detail { margin-top: 6px; border-top: 1px solid var(--hair); padding-top: 12px; }

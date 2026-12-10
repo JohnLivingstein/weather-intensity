@@ -1,7 +1,7 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport } from './report.js';
-import { BANDS, bandRange, fmt } from './scoring.js';
+import { BANDS, bandRange, fmt, IMPACT_FACTORS } from './scoring.js';
 import { renderChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
 
@@ -292,26 +292,39 @@ function renderAlerts(r) {
 }
 
 let lastChartItems = null;
+let chartApi = null;
+function drawChart(items) {
+  chartApi = renderChart($('chart'), $('chart-tip'), items);
+}
+
 function renderOutlook(r) {
   const tz = r.location.timeZone;
-  const hourLabel = (t) => timeFmt(t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, x) => x.toLowerCase());
+  const dayKey = (t) => { const p = localParts(t, tz); return `${p.y}-${p.m}-${p.d}`; };
   const nowItem = {
-    label: 'Now', longLabel: 'Now', isNow: true, score: r.impact.score, bandKey: r.impact.band.key, bandLabel: r.impact.band.label,
+    longLabel: 'Now', isNow: true, t: r.generatedAt, day: dayKey(r.generatedAt), dayLabel: 'Today',
+    score: r.impact.score, bandKey: r.impact.band.key, bandLabel: r.impact.band.label,
     floor: r.impact.floorApplied ? { event: r.impact.floor.alert.event } : null,
     top: r.impact.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3),
   };
   const items = [nowItem, ...r.hourly.map((x) => {
-    const band = BANDS.find((b) => b.key === x.band);
+    const band = BANDS.find((b) => b.key === x.band) || BANDS[0];
     return {
-      label: hourLabel(x.t), longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false,
-      score: x.score, bandKey: x.band, bandLabel: band.label, floor: x.floor, top: x.top,
+      longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false, t: x.t,
+      day: dayKey(x.t), dayLabel: timeFmt(x.t, tz, { weekday: 'short' }),
+      score: x.score, bandKey: band.key, bandLabel: band.label, floor: x.floor, top: x.top || [], missing: x.missing || [],
     };
   })];
   lastChartItems = items;
-  renderChart($('chart'), $('chart-tip'), items);
+  drawChart(items);
 
-  const peak = r.hourly.reduce((a, b) => (b.score > a.score ? b : a), r.hourly[0]);
-  $('outlook-peak').textContent = peak ? `Peak ${shown(peak.score)} (${BANDS.find((b) => b.key === peak.band).label}) at ${timeFmt(peak.t, tz, { hour: 'numeric' })}` : '';
+  const peakIdx = items.reduce((a, d, i) => (i > 0 && d.score > items[a].score ? i : a), 1);
+  const peak = items[peakIdx];
+  const hours = r.hourly.length;
+  $('outlook-title').textContent = hours >= 48 ? `Next ${Math.round(hours / 24)} days` : `Next ${hours} hours`;
+  $('outlook-peak').textContent = peak ? `Peak ${shown(peak.score)} (${peak.bandLabel}) ${peak.longLabel}` : '';
+
+  renderDays(items);
+  renderOutlookNote(items, tz);
 
   const tb = $('outlook-table').querySelector('tbody');
   tb.textContent = '';
@@ -319,6 +332,43 @@ function renderOutlook(r) {
     tb.append(h('tr', {}, h('td', {}, it.longLabel), h('td', {}, fmt(it.score, 1)), h('td', {}, it.bandLabel),
       h('td', {}, it.top[0] ? `${it.top[0].label} ${fmt(it.top[0].points, 1)}` : '—')));
   }
+}
+
+/** One tile per day: that day's peak hour. Tapping a tile puts the crosshair on that hour. */
+function renderDays(items) {
+  const box = $('days');
+  box.textContent = '';
+  const groups = [];
+  items.forEach((d, i) => {
+    const g = groups[groups.length - 1];
+    if (!g || g.day !== d.day) groups.push({ day: d.day, label: i === 0 ? 'Today' : d.dayLabel, peak: i });
+    else if (d.score > items[g.peak].score) g.peak = i;
+  });
+  for (const g of groups) {
+    const p = items[g.peak];
+    const btn = h('button', { type: 'button', class: `day band-${p.bandKey}`, 'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}` },
+      h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))));
+    btn.addEventListener('click', () => chartApi && chartApi.show(g.peak));
+    box.append(btn);
+  }
+}
+
+/** Say which factors the forecast doesn't reach later in the week (they count as 0 there). */
+function renderOutlookNote(items, tz) {
+  const note = $('outlook-note');
+  const last = items.length - 1;
+  const parts = [];
+  for (const f of IMPACT_FACTORS) {
+    if (!items[last].missing?.includes(f.key)) continue;
+    let i = last; // start of the run of hours, ending the week, where this factor has no forecast
+    while (i > 1 && items[i - 1].missing?.includes(f.key)) i--;
+    const name = f.label.replace(/ \(.*\)$/, '');
+    const lower = /^[A-Z]{2}/.test(name) ? name : name.charAt(0).toLowerCase() + name.slice(1); // keep "UV"
+    parts.push({ i, text: `${lower} after ${timeFmt(items[i].t, tz, { weekday: 'short', hour: 'numeric' })}` });
+  }
+  parts.sort((a, b) => a.i - b.i);
+  note.textContent = parts.length ? `Not forecast this far ahead, so counted as 0: ${parts.map((p) => p.text).join('; ')}.` : '';
+  note.hidden = !parts.length;
 }
 
 function renderData(r) {
@@ -426,12 +476,12 @@ function init() {
   wirePullToRefresh();
   $('refresh').addEventListener('click', () => refresh());
   document.addEventListener('pointerdown', (e) => {
-    if (!e.target.closest('#chart')) { $('chart-tip').hidden = true; document.querySelectorAll('#chart .bar.dim').forEach((b) => b.classList.remove('dim')); }
+    if (!e.target.closest('#chart') && !e.target.closest('#days') && chartApi) chartApi.hide();
   });
   let resizeTimer;
   window.addEventListener('resize', () => {
     clearTimeout(resizeTimer);
-    resizeTimer = setTimeout(() => { if (lastChartItems) renderChart($('chart'), $('chart-tip'), lastChartItems); }, 150);
+    resizeTimer = setTimeout(() => { if (lastChartItems) drawChart(lastChartItems); }, 150);
   });
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible' && Date.now() - state.lastRefresh > STALE_AFTER_MS) refresh();

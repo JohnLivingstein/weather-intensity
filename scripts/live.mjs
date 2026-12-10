@@ -59,8 +59,10 @@ for (const r of anomaly.factors) {
 }
 line(`  No climatology (excluded): ${anomaly.noClimatology.map((n) => n.label).join(', ')}`);
 line();
-line('Next 24 hours (Impact):');
-line('  ' + hourly.map((h) => `${String(h.hour).padStart(2, '0')}h ${fmt(h.score, 0)}`).join('  '));
+line(`Next 7 days (Impact): ${hourly.length} hours scored; daily peaks:`);
+const byDay = {};
+for (const h of hourly) if (!byDay[h.day] || h.score > byDay[h.day].score) byDay[h.day] = h;
+line('  ' + Object.entries(byDay).map(([d, h]) => `${d.slice(5)} ${fmt(h.score, 0)} at ${h.hour}:00`).join(' · '));
 line();
 line('Alerts: ' + (report.alerts.length ? report.alerts.map((a) => `${a.event}${a.activeNow ? ' (in effect)' : ' (later)'}`).join('; ') : 'none'));
 line('Sources: ' + report.sources.map((s) => `${s.name} ${s.ok ? 'OK' : 'FAILED (' + s.error + ')'}`).join(' | '));

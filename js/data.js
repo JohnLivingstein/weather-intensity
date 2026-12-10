@@ -337,7 +337,7 @@ export function openMeteoForecastUrl(lat, lon) {
   return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,visibility,cloud_cover,pressure_msl,weather_code',
-    past_hours: '8', forecast_hours: '32',
+    past_hours: '8', forecast_hours: '180', // 7-day outlook + its 6-h windows
     temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
     timeformat: 'unixtime', timezone: 'auto',
   });
@@ -347,7 +347,7 @@ export function openMeteoAirQualityUrl(lat, lon) {
   return 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     current: 'us_aqi,uv_index', hourly: 'us_aqi,uv_index',
-    forecast_days: '2', timeformat: 'unixtime', timezone: 'auto',
+    forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
   });
 }
 

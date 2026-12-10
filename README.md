@@ -8,7 +8,7 @@ A phone app (installable web app, no app store) that shows **one number for how 
 - **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
 - **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100–150 Extreme · 150–200 Violent · 200–300 Destructive · 300–500 Catastrophic · 500+ Apocalyptic.
 
-Tap either score for a factor-by-factor breakdown. The 24-hour chart shows the Impact Score hour by hour, and its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
+Tap either score for a factor-by-factor breakdown. The 7-day chart shows the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart (or tap a day) to read any hour. Its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
 
 All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
 
@@ -46,7 +46,7 @@ npm run live        # fetch live data for the fallback point and print the full 
 npm run bump        # new release: raise the app version (shown at the bottom of the app)
 node scripts/live.mjs 42.33 -83.05   # …or any US latitude/longitude
 node scripts/examples.mjs            # regenerate the worked examples in METHODOLOGY.md
-python -m http.server 8765           # serve locally, then open http://localhost:8765
+node scripts/serve.mjs               # serve locally without caching, then open http://localhost:8766
 ```
 
 | File | What it does |
@@ -54,7 +54,7 @@ python -m http.server 8765           # serve locally, then open http://localhost
 | `js/scoring.js` | The scoring engine: factors, onsets, references, weights, alert floors, bands. Pure functions. |
 | `js/data.js` | Fetches and normalizes NWS and Open-Meteo data. |
 | `js/climate.js` | Builds and caches the 30-year hourly climatology. |
-| `js/report.js` | Picks the best source per factor, scores now and the next 24 h, explains gaps. |
+| `js/report.js` | Picks the best source per factor, scores now and every hour of the next 7 days, explains gaps. |
 | `js/app.js`, `js/chart.js`, `css/app.css`, `index.html` | The app screen. |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |
 | `tests/` | Unit tests and sample scenarios. |

@@ -1,5 +1,7 @@
-// 24-hour Impact outlook: one bar per hour, coloured by band, on a y-axis
-// that is at least 0–100 and grows automatically when any hour exceeds 100.
+// 7-day Impact outlook: one thin column per hour (168 + now), coloured by band,
+// on a y-axis that is at least 0–100 and grows automatically when any hour
+// exceeds 100. Day dividers and names along the bottom; drag (or hover, or use
+// the arrow keys) to move a crosshair and read any hour.
 
 const SVG = 'http://www.w3.org/2000/svg';
 
@@ -26,16 +28,19 @@ function el(name, attrs = {}) {
   return n;
 }
 
-function barPath(x, yTop, w, base) {
-  const h = base - yTop;
-  const r = Math.min(4, h, w / 2);
-  return `M${x},${base}V${yTop + r}Q${x},${yTop} ${x + r},${yTop}H${x + w - r}Q${x + w},${yTop} ${x + w},${yTop + r}V${base}Z`;
+function niceStep(yMax) {
+  const raw = (yMax - 100) / 3;
+  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  for (const s of [1, 2, 2.5, 5, 10]) if (s * mag >= raw) return s * mag;
+  return 10 * mag;
 }
 
 /**
  * @param {HTMLElement} host
  * @param {HTMLElement} tip
- * @param {{label:string, longLabel:string, score:number, bandKey:string, bandLabel:string, top:Array, floor:object|null, isNow:boolean}[]} items
+ * @param {{longLabel:string, score:number, bandKey:string, bandLabel:string, top:Array,
+ *          floor:object|null, isNow:boolean, day:string, dayLabel:string}[]} items
+ * @returns {{yMax:number, show:(i:number)=>void, hide:()=>void}}
  */
 export function renderChart(host, tip, items) {
   host.textContent = '';
@@ -45,10 +50,17 @@ export function renderChart(host, tip, items) {
   const m = { l: 34, r: 6, t: 10, b: 24 };
   const pw = W - m.l - m.r, ph = H - m.t - m.b;
   const yMax = chartMax(items.map((d) => d.score));
-  const y = (v) => m.t + ph - (v / yMax) * ph;
+  const y = (v) => m.t + ph - (Math.max(0, v) / yMax) * ph;
   const base = m.t + ph;
+  const n = items.length;
+  const slot = pw / n;
+  const xOf = (i) => m.l + i * slot;
 
-  const svg = el('svg', { viewBox: `0 0 ${W} ${H}`, role: 'group', 'aria-label': `Impact Score for the next 24 hours, axis 0 to ${yMax}` });
+  const peak = items.reduce((a, d, i) => (d.score > items[a].score ? i : a), 0);
+  const svg = el('svg', {
+    viewBox: `0 0 ${W} ${H}`, role: 'group', tabindex: '0',
+    'aria-label': `Impact Score for each hour of the next 7 days, axis 0 to ${yMax}. Peak ${Math.floor(items[peak].score)} ${items[peak].longLabel}. Use the arrow keys to read each hour.`,
+  });
   // Hazard-stripe fill for the open-ended top tier (Apocalyptic).
   const defs = el('defs');
   const pat = el('pattern', { id: 'wi-hazard', patternUnits: 'userSpaceOnUse', width: 8, height: 8, patternTransform: 'rotate(45)' });
@@ -74,27 +86,51 @@ export function renderChart(host, tip, items) {
       lastLabelY = yy;
     }
   }
-  const n = items.length;
-  const slot = pw / n;
-  const bw = Math.max(3, Math.min(24, slot - 2));
-  const bars = [];
+
+  // One column per hour, touching (slightly overlapped so no seams show between them).
   items.forEach((d, i) => {
-    const x = m.l + i * slot + (slot - bw) / 2;
-    const top = Math.min(base - 2, y(Math.max(0, d.score)));
-    const p = el('path', { class: `bar band-${d.bandKey}`, d: barPath(x, top, bw, base) });
-    svg.append(p);
-    bars.push(p);
-    if (d.isNow || i % 3 === 0) {
-      const t = el('text', { class: d.isNow ? 'now-label' : 'axis-label', x: m.l + i * slot + slot / 2, y: H - 6, 'text-anchor': 'middle' });
-      t.textContent = d.label;
-      svg.append(t);
-    }
+    const top = Math.min(base - 1.5, y(d.score));
+    svg.append(el('rect', {
+      class: `col band-${d.bandKey}`, x: xOf(i).toFixed(2), y: top.toFixed(2),
+      width: (slot + (i < n - 1 ? 0.6 : 0)).toFixed(2), height: (base - top).toFixed(2),
+    }));
   });
 
-  // Hit targets: the whole column, taller and wider than the bar.
+  // Day dividers and day names (centred under each day when there is room).
+  let start = 0;
+  const label = (from, to) => {
+    const width = (to - from) * slot;
+    if (width < 22) return;
+    const t = el('text', { class: from === 0 ? 'now-label' : 'axis-label', x: xOf(from) + width / 2, y: H - 6, 'text-anchor': 'middle' });
+    t.textContent = from === 0 ? 'Today' : items[from].dayLabel;
+    svg.append(t);
+  };
+  for (let i = 1; i <= n; i++) {
+    if (i === n || items[i].day !== items[i - 1].day) {
+      label(start, i);
+      if (i < n) {
+        const x = Math.round(xOf(i)) + 0.5;
+        svg.append(el('line', { class: 'day-sep', x1: x, x2: x, y1: m.t, y2: base + 4 }));
+      }
+      start = i;
+    }
+  }
+
+  // Crosshair, marker and tooltip.
+  const cross = el('line', { class: 'crosshair', y1: m.t, y2: base, visibility: 'hidden' });
+  const dot = el('circle', { class: 'cross-dot', r: 5, visibility: 'hidden' });
+  svg.append(cross, dot);
+  let current = -1;
+
   const show = (i) => {
+    i = Math.max(0, Math.min(n - 1, i));
+    current = i;
     const d = items[i];
-    bars.forEach((b, j) => b.classList.toggle('dim', j !== i));
+    const cx = xOf(i) + slot / 2;
+    cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
+    dot.setAttribute('cx', cx); dot.setAttribute('cy', y(d.score)); dot.setAttribute('visibility', 'visible');
+    dot.setAttribute('class', `cross-dot band-${d.bandKey}`);
+
     tip.textContent = '';
     tip.className = `chart-tip band-${d.bandKey}`;
     const v = document.createElement('div');
@@ -118,36 +154,38 @@ export function renderChart(host, tip, items) {
       tip.append(r);
     }
     tip.hidden = false;
-    const cx = m.l + i * slot + slot / 2;
     const tw = tip.offsetWidth, th = tip.offsetHeight;
     const left = Math.max(0, Math.min(W - tw, cx - tw / 2));
-    const barTop = y(Math.max(0, d.score));
     tip.style.left = `${left + host.offsetLeft}px`;
-    tip.style.top = `${Math.max(-th - 4, barTop - th - 10) + host.offsetTop}px`;
+    tip.style.top = `${Math.max(-th - 4, y(d.score) - th - 12) + host.offsetTop}px`;
   };
   const hide = () => {
+    current = -1;
     tip.hidden = true;
-    bars.forEach((b) => b.classList.remove('dim'));
+    cross.setAttribute('visibility', 'hidden');
+    dot.setAttribute('visibility', 'hidden');
   };
-  items.forEach((d, i) => {
-    const r = el('rect', {
-      class: 'hit', x: m.l + i * slot, y: 0, width: slot, height: H, tabindex: '0', role: 'img',
-      'aria-label': `${d.longLabel}: ${Math.floor(d.score)}, ${d.bandLabel}`,
-    });
-    r.addEventListener('pointerenter', () => show(i));
-    r.addEventListener('pointerdown', () => show(i));
-    r.addEventListener('focus', () => show(i));
-    r.addEventListener('blur', hide);
-    svg.append(r);
+
+  const indexAt = (clientX) => {
+    const r = svg.getBoundingClientRect();
+    const x = ((clientX - r.left) / r.width) * W;
+    return Math.floor((x - m.l) / slot);
+  };
+  svg.addEventListener('pointerdown', (e) => show(indexAt(e.clientX)));
+  svg.addEventListener('pointermove', (e) => {
+    if (e.pointerType === 'mouse' || e.buttons || e.pressure > 0) show(indexAt(e.clientX));
   });
   svg.addEventListener('pointerleave', (e) => { if (e.pointerType === 'mouse') hide(); });
-  host.append(svg);
-  return { yMax, hide };
-}
+  svg.addEventListener('focus', () => show(current >= 0 ? current : 0));
+  svg.addEventListener('blur', hide);
+  svg.addEventListener('keydown', (e) => {
+    const step = { ArrowRight: 1, ArrowLeft: -1, PageDown: 24, PageUp: -24 }[e.key];
+    if (step) { show((current < 0 ? 0 : current) + step); e.preventDefault(); }
+    else if (e.key === 'Home') { show(0); e.preventDefault(); }
+    else if (e.key === 'End') { show(n - 1); e.preventDefault(); }
+    else if (e.key === 'Escape') hide();
+  });
 
-function niceStep(yMax) {
-  const raw = (yMax - 100) / 3;
-  const mag = Math.pow(10, Math.floor(Math.log10(raw)));
-  for (const s of [1, 2, 2.5, 5, 10]) if (s * mag >= raw) return s * mag;
-  return 10 * mag;
+  host.append(svg);
+  return { yMax, show, hide };
 }

@@ -68,14 +68,16 @@
     <!-- Alerts -->
     <section id="alerts" class="card alerts" hidden aria-label="NWS alerts"></section>
 
-    <!-- 24-hour outlook -->
+    <!-- 7-day outlook -->
     <section class="card" aria-labelledby="outlook-title">
       <div class="card-head">
-        <h2 id="outlook-title">Next 24 hours</h2>
+        <h2 id="outlook-title">Next 7 days</h2>
         <div id="outlook-peak" class="muted"></div>
       </div>
       <div id="chart" class="chart"></div>
       <div id="chart-tip" class="chart-tip" role="tooltip" hidden></div>
+      <div id="days" class="days" aria-label="Daily peaks"></div>
+      <p id="outlook-note" class="note" hidden></p>
       <ul id="legend" class="legend" aria-label="Bands"></ul>
       <details class="table-view">
         <summary>Show as list</summary>
