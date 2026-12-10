@@ -228,5 +228,6 @@ button { font: inherit; color: inherit; }
 
 .foot { display: grid; gap: 6px; padding: 8px 4px 0; }
 .foot a { color: var(--text); font-weight: 700; }
+.foot .version { color: var(--text-2); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }

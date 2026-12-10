@@ -1,10 +1,11 @@
 // Service worker: keeps the app on the phone so it opens instantly and works
-// offline. Each release is one versioned set of files: bump VERSION whenever
-// any file the app loads changes. The page reloads itself once when a new
+// offline. Each release is one versioned set of files: run `npm run bump`
+// whenever any file the app loads changes (it raises VERSION here and
+// APP_VERSION in js/version.js together). The page reloads itself once when a new
 // version takes over (see js/app.js), so updates show on the first open.
 // Weather data is never cached here (the app saves its last result itself);
 // API requests go straight to the network.
-const VERSION = 'wi-shell-v4';
+const VERSION = 'wi-shell-v5';
 const SHELL = [
   './',
   'index.html',
@@ -15,6 +16,7 @@ const SHELL = [
   'js/data.js',
   'js/report.js',
   'js/scoring.js',
+  'js/version.js',
   'manifest.webmanifest',
   'icons/icon-192.png',
   'icons/icon-512.png',

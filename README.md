@@ -43,6 +43,7 @@ No build step. These are plain ES modules.
 ```bash
 npm test            # unit tests for the scoring (node --test, Node 18+)
 npm run live        # fetch live data for the fallback point and print the full breakdown
+npm run bump        # new release: raise the app version (shown at the bottom of the app)
 node scripts/live.mjs 42.33 -83.05   # …or any US latitude/longitude
 node scripts/examples.mjs            # regenerate the worked examples in METHODOLOGY.md
 python -m http.server 8765           # serve locally, then open http://localhost:8765
@@ -58,6 +59,6 @@ python -m http.server 8765           # serve locally, then open http://localhost
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |
 | `tests/` | Unit tests and sample scenarios. |
 
-When you change any file the app loads, bump `VERSION` in `sw.js`. Installed copies fetch the new version on their next open (or when resumed) and reload onto it once.
+When you change any file the app loads, run `npm run bump`. It raises the version shown in the app (`js/version.js`) and the cache name in `sw.js` together. `npm test` fails if the two ever disagree or a new file is missing from the offline list. Installed copies fetch the new version on their next open (or when resumed) and reload onto it once.
 
 Not an official warning service. Always follow NWS warnings.

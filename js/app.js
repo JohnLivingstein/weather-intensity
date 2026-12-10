@@ -3,8 +3,10 @@ import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data
 import { buildReport } from './report.js';
 import { BANDS, bandRange, fmt } from './scoring.js';
 import { renderChart } from './chart.js';
+import { APP_VERSION, RELEASED } from './version.js';
 
 const LS_REPORT = 'wi-last-report-v1';
+const LS_VERSION = 'wi-app-version';    // last version this phone ran, to announce updates
 const STALE_AFTER_MS = 5 * 60e3;   // refresh again when reopened after this long
 const $ = (id) => document.getElementById(id);
 
@@ -123,10 +125,11 @@ function render(r, { live, error } = {}) {
   const loc = r.location;
   $('place').textContent = loc.source === 'fallback' ? `${loc.label} (fallback)` : loc.label;
   const when = timeFmt(r.generatedAt, tz);
-  setStatus(live ? `Updated ${when}` : `Saved result from ${when} · ${agoText(r.generatedAt)}`);
+  setStatus(`${live ? `Updated ${when}` : `Saved result from ${when} · ${agoText(r.generatedAt)}`} · v${APP_VERSION}`);
   document.body.classList.toggle('stale', !live);
 
   const banners = [];
+  if (updateNote()) banners.push(updateNote());
   if (!live) banners.push(`Offline — showing the last result, from ${timeFmt(r.generatedAt, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' })} (${agoText(r.generatedAt)}).${error ? ` (${error})` : ''}`);
   if (live && loc.source === 'fallback') banners.push(`Using the fallback location because ${loc.reason}. Turn on location for this site to score where you are.`);
   showBanner(banners.join(' '));
@@ -394,7 +397,29 @@ function renderLegend() {
   BANDS.forEach((b, i) => ul.append(h('li', { class: `band-${b.key}` }, h('span', { class: 'swatch' }), `${b.label} ${bandRange(i)}`)));
 }
 
+/* ------------------------------------------------------------------ */
+/* App version                                                         */
+/* ------------------------------------------------------------------ */
+let updateNoteText = '';
+let updateNoteUntil = 0;
+/** "Updated to version N" for the first 20 s after a new version first runs on this phone. */
+function updateNote() {
+  return Date.now() < updateNoteUntil ? updateNoteText : '';
+}
+
+function initVersion() {
+  const released = new Date(`${RELEASED}T12:00:00Z`).toLocaleDateString([], { month: 'short', day: 'numeric', year: 'numeric' });
+  $('app-version').textContent = `Version ${APP_VERSION} · released ${released}`;
+  let previous = null;
+  try { previous = localStorage.getItem(LS_VERSION); localStorage.setItem(LS_VERSION, String(APP_VERSION)); } catch { /* private mode */ }
+  if (previous && Number(previous) !== APP_VERSION) {
+    updateNoteText = `App updated to version ${APP_VERSION} (was ${previous}).`;
+    updateNoteUntil = Date.now() + 20e3;
+  }
+}
+
 function init() {
+  initVersion();
   renderLegend();
   wireToggle('impact-toggle', 'impact-detail');
   wireToggle('anomaly-toggle', 'anomaly-detail');
@@ -418,7 +443,7 @@ function init() {
   if (cached && cached.version === 1) {
     state.report = cached;
     render(cached, { live: false });
-    showBanner(navigator.onLine === false ? `Offline — showing the last result, from ${agoText(cached.generatedAt)}.` : '');
+    showBanner([updateNote(), navigator.onLine === false ? `Offline — showing the last result, from ${agoText(cached.generatedAt)}.` : ''].filter(Boolean).join(' '));
     setStatus(`Updating… (showing ${agoText(cached.generatedAt)})`);
   }
   refresh();
