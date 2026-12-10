@@ -11,6 +11,7 @@ A phone app (installable web app, no app store) that shows **one number for how 
 What you can do:
 
 - **Tap either score** for a factor-by-factor breakdown.
+- **What actually happened counts:** NWS storm reports within 15 miles (tornado touchdowns, hail, measured gusts, wind damage, flooding, rain and snow totals) add to the score for that hour, today and on every past day. A confirmed tornado nearby adds about 80 points or more.
 - **7-day chart:** the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart to read any hour. Its axis grows when any hour goes above 100.
 - **Tap a day** to see why it scored what it did: its worst hour factor by factor, how many hours it spends in each band, and what each forecast model says.
 - **± ranges:** each future day shows how uncertain its score is, from 161 forecast runs of five models (GFS, ECMWF, ICON, GEM, UKMO), each model counted equally. A shaded band on the chart shows the likely range hour by hour.
@@ -44,7 +45,7 @@ Without location permission the app uses the fallback point 43.6282, −83.5572 
 
 ## Data sources (all free, no keys)
 
-National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone) · Open-Meteo Ensembles (GFS, ECMWF, ICON, GEM, UKMO; 161 runs for the ± ranges) · Open-Meteo past days (history) · Iowa Environmental Mesonet (past station measurements and past NWS alerts, for history and looked-up days).
+National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone) · Open-Meteo Ensembles (GFS, ECMWF, ICON, GEM, UKMO; 161 runs for the ± ranges) · Open-Meteo past days (history) · Iowa Environmental Mesonet (past station measurements, past NWS alerts, and NWS storm reports).
 
 ## Development
 

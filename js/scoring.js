@@ -303,6 +303,79 @@ function comboInputs(c, byKey) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Reported storms nearby (NWS Local Storm Reports)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What actually happened, from NWS storm reports (spotters, police, NWS
+ * damage surveys): each report is turned into "units" of severity, linear in
+ * its size, and weighted by how close it was (1 at your location, falling in a
+ * straight line to 0 at 15 miles). points = 20 × Σ over kinds of the strongest
+ * report of that kind in the hour. No cap. See METHODOLOGY.md §2.7.
+ */
+export const STORM_REPORTS = {
+  radiusMi: 15,
+  pointsPerUnit: 20,
+  kinds: {
+    tornado: { label: 'Tornado', units: (r) => 4 + (r.ef ?? 0), describe: (r) => `Tornado${r.ef != null ? ` (EF${r.ef})` : ''}` },
+    hail: { label: 'Hail', units: (r) => r.magnitude ?? 1, describe: (r) => `Hail ${r.magnitude ?? '?'} in` },
+    windGust: { label: 'Wind gust', units: (r) => Math.max(0, ((r.magnitude ?? 58) - 40) / 18), describe: (r) => `Gust ${r.magnitude ?? '?'} mph` },
+    windDamage: { label: 'Wind damage', units: () => 1, describe: () => 'Wind damage' },
+    flashFlood: { label: 'Flash flood', units: () => 1, describe: () => 'Flash flooding' },
+    flood: { label: 'Flooding', units: () => 0.5, describe: () => 'Flooding' },
+    rain: { label: 'Rain total', units: (r) => Math.max(0, (r.magnitude ?? 0) - 1), describe: (r) => `Rain ${r.magnitude} in` },
+    snow: { label: 'Snow total', units: (r) => Math.max(0, ((r.magnitude ?? 0) - 2) / 4), describe: (r) => `Snow ${r.magnitude} in` },
+    ice: { label: 'Ice', units: (r) => (r.magnitude ?? 0) / 0.25, describe: (r) => `Ice ${r.magnitude} in` },
+    other: { label: 'Other severe weather', units: () => 1, describe: (r) => r.typetext },
+  },
+};
+
+/** Report type text (NWS LSR) → kind, or null for reports that don't count here (marine, fog, funnel clouds…). */
+export function stormReportKind(typetext) {
+  const t = String(typetext || '').toUpperCase();
+  if (t.includes('MARINE') || t.includes('WATERSPOUT') || t.includes('WATER SPOUT') || t.includes('FUNNEL')) return null;
+  if (t.includes('TORNADO')) return 'tornado';
+  if (t.includes('HAIL')) return 'hail';
+  if (t.includes('WND GST') || t.includes('WIND GUST')) return 'windGust';
+  if (t.includes('WND DMG') || t.includes('WIND DAMAGE') || t === 'DOWNBURST') return 'windDamage';
+  if (t.includes('FLASH FLOOD')) return 'flashFlood';
+  if (t.includes('FLOOD')) return 'flood';
+  if (t.includes('RAIN') && !t.includes('FREEZING')) return 'rain';
+  if (t.includes('SNOW') || t.includes('BLIZZARD')) return t.includes('BLIZZARD') ? 'other' : 'snow';
+  if (t.includes('ICE') || t.includes('FREEZING RAIN') || t.includes('SLEET')) return 'ice';
+  if (t.includes('LIGHTNING') || t.includes('DUST STORM') || t.includes('TROPICAL') || t.includes('HURRICANE')) return 'other';
+  return null;
+}
+
+/**
+ * The "Reported storms nearby" row for a set of reports (each with kind,
+ * distanceMi and its fields), or null when reports weren't looked up.
+ */
+export function stormReportsRow(reports) {
+  if (!Array.isArray(reports)) return null;
+  const { radiusMi, pointsPerUnit, kinds } = STORM_REPORTS;
+  const best = new Map(); // kind → { contrib, report }
+  for (const r of reports) {
+    const k = kinds[r.kind];
+    if (!k || r.distanceMi == null || r.distanceMi > radiusMi) continue;
+    const closeness = Math.max(0, 1 - r.distanceMi / radiusMi);
+    const contrib = closeness * k.units(r);
+    if (contrib > 0 && (!best.has(r.kind) || contrib > best.get(r.kind).contrib)) best.set(r.kind, { contrib, report: r, closeness });
+  }
+  const parts = [...best.values()].sort((a, b) => b.contrib - a.contrib);
+  const s = parts.reduce((t, p) => t + p.contrib, 0);
+  return {
+    key: 'stormReports', label: 'Reported storms nearby', weight: pointsPerUnit, unit: '', extra: true, missing: false,
+    s, points: pointsPerUnit * s,
+    display: parts.length
+      ? parts.map((p) => `${kinds[p.report.kind].describe(p.report)} ${fmt(p.report.distanceMi, 0)} mi${p.report.dir ? ` ${p.report.dir}` : ''}`).join(' · ')
+      : `None within ${radiusMi} mi`,
+    scaleNote: `${pointsPerUnit} points per unit × closeness (1 at your location → 0 at ${radiusMi} mi)`,
+    reports: parts.map((p) => ({ ...p.report, units: kinds[p.report.kind].units(p.report), closeness: p.closeness })),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* NWS alert floors                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -450,6 +523,10 @@ export function computeImpact(c, opts = {}) {
     });
   }
 
+  // What actually happened nearby (only for hours where reports were looked up).
+  const reportsRow = stormReportsRow(c.stormReports);
+  if (reportsRow) factors.push(reportsRow);
+
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
   const floor = alertFloorAt(c.alerts, opts.at ?? null);
   const score = Math.max(raw, floor.floor);
@@ -459,7 +536,7 @@ export function computeImpact(c, opts = {}) {
     floorApplied: floor.floor > raw,
     factors,
     // Single factors with no data. (A bonus is only "missing" because one of these is.)
-    missing: factors.filter((f) => f.missing && !f.combo).map((f) => f.key),
+    missing: factors.filter((f) => f.missing && !f.combo && !f.extra).map((f) => f.key),
   };
 }
 

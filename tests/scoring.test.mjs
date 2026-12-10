@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   computeImpact, computeAnomaly, IMPACT_FACTORS, ANOMALY_FACTORS, ALERT_FLOORS,
   linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor, alertExclusion, COMBINATIONS,
+  stormReportsRow, stormReportKind,
 } from '../js/scoring.js';
 import { SCENARIOS } from './scenarios.mjs';
 
@@ -267,4 +268,46 @@ test('only alerts about the weather you are in set a floor', () => {
     assert.ok(alertExclusion({ event }), `${event} has a reason`);
   }
   assert.equal(alertExclusion({ event: 'Tornado Warning' }), null);
+});
+
+/* ---------------- Reported storms nearby (what actually happened) ---------------- */
+
+const report = (kind, distanceMi, extra = {}) => ({ kind, distanceMi, typetext: kind, ...extra });
+
+test('storm reports: a tornado touching down nearby raises the score a lot', () => {
+  const calm = computeImpact({ ...CALM, stormReports: [] });
+  const tornado = computeImpact({ ...CALM, stormReports: [report('tornado', 3, { ef: 1 })] });
+  // 20 points × closeness (1 − 3/15 = 0.8) × (4 + EF1) = 80
+  assert.ok(Math.abs(tornado.score - calm.score - 80) < 1e-9, `${tornado.score - calm.score}`);
+  assert.equal(tornado.missing.length, 0, 'not a missing factor');
+});
+
+test('storm reports: linear in size and in closeness, no cap', () => {
+  const pts = (reports) => stormReportsRow(reports).points;
+  assert.ok(Math.abs(pts([report('hail', 5, { magnitude: 2 })]) - 2 * pts([report('hail', 5, { magnitude: 1 })])) < 1e-9, 'twice the hail size, twice the points');
+  // closeness 1 − d/15: 0 mi → 1, 7.5 mi → 0.5
+  assert.ok(Math.abs(pts([report('windDamage', 0)]) - 2 * pts([report('windDamage', 7.5)])) < 1e-9, 'half as close, half the points');
+  assert.ok(Math.abs(pts([report('windGust', 0, { magnitude: 94 })]) - 3 * 20) < 1e-9, '94 mph gust = (94 − 40)/18 = 3 units');
+  assert.equal(pts([report('tornado', 15.5)]), 0, 'beyond 15 miles');
+  assert.ok(pts([report('tornado', 0, { ef: 5 })]) === 180, 'EF5 at your location: 9 units, no cap');
+});
+
+test('storm reports: the strongest report of each kind counts once; different kinds add up', () => {
+  const one = stormReportsRow([report('tornado', 2, { ef: 0 })]).points;
+  const twice = stormReportsRow([report('tornado', 2, { ef: 0 }), report('tornado', 4, { ef: 0 })]).points;
+  assert.equal(twice, one, 'two reports of the same tornado are not counted twice');
+  const plusHail = stormReportsRow([report('tornado', 2, { ef: 0 }), report('hail', 2, { magnitude: 1.5 })]).points;
+  assert.ok(plusHail > one);
+  assert.equal(stormReportsRow(undefined), null, 'hours without a report lookup get no row');
+});
+
+test('storm report types: marine, funnel clouds and fog are left out', () => {
+  assert.equal(stormReportKind('TORNADO'), 'tornado');
+  assert.equal(stormReportKind('TSTM WND DMG'), 'windDamage');
+  assert.equal(stormReportKind('NON-TSTM WND GST'), 'windGust');
+  assert.equal(stormReportKind('FLASH FLOOD'), 'flashFlood');
+  assert.equal(stormReportKind('HEAVY SNOW'), 'snow');
+  assert.equal(stormReportKind('MARINE TSTM WIND'), null);
+  assert.equal(stormReportKind('FUNNEL CLOUD'), null);
+  assert.equal(stormReportKind('FOG'), null);
 });

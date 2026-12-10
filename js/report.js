@@ -23,6 +23,7 @@ export const SOURCE_NAMES = {
   alerts: 'NWS alerts', om: 'Open-Meteo forecast', aq: 'Open-Meteo air quality', climo: 'Open-Meteo 30-year archive',
   ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
   pastObs: 'Past station measurements (IEM)', pastAlerts: 'Past NWS alerts (IEM)',
+  stormReports: 'NWS storm reports (IEM)',
 };
 export const HISTORY_DAYS = 30;
 
@@ -37,7 +38,7 @@ const FACTOR_SOURCES = {
 const FACTOR_FIELD = {
   thermal: 'feelsLikeF', precip: 'precipRateIn', gust: 'gustMph', wind: 'windMph', visibility: 'visibilityMi',
   thunder: 'thunderPct', ice: 'ice12hIn', snow: 'snow12hIn', airQuality: 'aqi', humidity: 'dewPointF',
-  uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb',
+  uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb', stormReports: 'stormReports',
 };
 
 function first(...candidates) {
@@ -214,6 +215,9 @@ export function currentConditions(snap, now) {
     if (pc) { c.pressureChange3hMb = pc.change; src.pressureChange3hMb = `Station ${snap.station.id} pressure trend`; }
   }
 
+  c.stormReports = reportsForNow(snap.stormReports, now);
+  if (c.stormReports) src.stormReports = SOURCE_NAMES.stormReports;
+
   return {
     conditions: c,
     src,
@@ -325,10 +329,26 @@ function mostUncertainFactor(snap, det, t) {
   return best;
 }
 
+/**
+ * Storm reports that belong to hour [t, t+1h): events (tornado, hail, wind,
+ * flooding) that happened in that hour, and totals (rain, snow, ice) reported
+ * within the 12-hour window around it, matching the 12-h snow and ice windows.
+ */
+export function reportsForHour(reports, t) {
+  if (!Array.isArray(reports)) return undefined;
+  return reports.filter((r) => (r.total ? r.t >= t - 6 * HOUR && r.t < t + 6 * HOUR : r.t >= t && r.t < t + HOUR));
+}
+
+/** Storm reports for right now: events in the last 90 minutes (reports lag a little), totals in the last 6 hours. */
+function reportsForNow(reports, now) {
+  if (!Array.isArray(reports)) return undefined;
+  return reports.filter((r) => r.t <= now && r.t >= now - (r.total ? 6 * HOUR : 1.5 * HOUR));
+}
+
 /** Keep only what the screen shows from a factor row (stored reports stay small). */
 function slimFactor(f, src, reason) {
   return {
-    key: f.key, label: f.label, weight: f.weight, combo: f.combo || undefined, missing: f.missing,
+    key: f.key, label: f.label, weight: f.weight, combo: f.combo || undefined, extra: f.extra || undefined, missing: f.missing,
     points: f.points, s: f.s, display: f.display, scaleNote: f.scaleNote,
     source: f.missing ? undefined : sourceFor(f, src) || undefined,
     reason: f.missing ? (f.combo ? f.reason : reason(f.key)) : undefined,
@@ -392,6 +412,8 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     const ob = snap.pastObs?.get(t);
     if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
     fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same floors as live ones
+    fc.conditions.stormReports = reportsForHour(snap.stormReports, t);
+    if (fc.conditions.stormReports) fc.src.stormReports = SOURCE_NAMES.stormReports;
     const r = computeImpact(fc.conditions, { at: t });
     if (r.missing.includes('thermal')) continue; // no data for this hour
     if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
@@ -415,6 +437,9 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     // NWS watches, warnings and advisories that covered any part of the day
     alerts: (snap.pastAlerts || []).filter((a) => Date.parse(a.onset) < d.last + HOUR && Date.parse(a.ends) > d.first)
       .map((a) => ({ event: a.event, onset: a.onset, ends: a.ends })),
+    // storm reports within the radius during the day (what actually happened)
+    reports: (snap.stormReports || []).filter((rp) => rp.t >= d.first && rp.t < d.last + HOUR)
+      .map((rp) => ({ t: rp.t, kind: rp.kind, typetext: rp.typetext, magnitude: rp.magnitude, ef: rp.ef, distanceMi: rp.distanceMi, dir: rp.dir, place: rp.place })),
     peak: {
       t: d.peak.t, hour: localParts(d.peak.t, tz).h, score: d.peak.r.score, raw: d.peak.r.raw, band: d.peak.r.band.key,
       floor: d.peak.r.floorApplied ? { floor: d.peak.r.floor.floor, event: d.peak.r.floor.alert.event } : null,
@@ -543,7 +568,7 @@ export function buildReport(snap, now = Date.now()) {
     location: {
       lat: snap.lat, lon: snap.lon,
       label: snap.place?.city ? `${snap.place.city}, ${snap.place.state}` : `${snap.lat.toFixed(3)}, ${snap.lon.toFixed(3)}`,
-      office: snap.place?.office || null, station: snap.station || null, timeZone: tz,
+      office: snap.place?.office || null, station: snap.station || null, timeZone: tz, state: snap.place?.state || null,
       nearestStation: snap.station?.id || snap.stationList?.[0]?.id || null,
     },
     impact, anomaly, hourly, alerts, sources,

@@ -188,7 +188,41 @@ Some combinations were already built in before the bonuses: wind chill (wind × 
 
 This is a deliberate change from the original "everything adds in a straight line" design, made on request: a blizzard should be worse than its wind and snow added up.
 
-### 2.7 Why these weights (and the two changes I made)
+### 2.7 Reported storms nearby: what actually happened
+
+Forecasts, models and even weather stations can miss a storm: a tornado path is a few hundred yards wide, and a station may be 10 miles away. So the score also counts what people actually saw. That means **NWS Local Storm Reports**, filed by trained spotters, police, emergency managers and NWS damage surveys, and fetched from the Iowa Environmental Mesonet archive. This applies to every day: right now (reports from the last 90 minutes), history, and looked-up dates.
+
+Each report within **15 miles** becomes "units" of severity, linear in its size:
+
+| Report | Units |
+|---|---|
+| Tornado | 4 + its EF rating (EF0 = 4, EF1 = 5 … EF5 = 9; unrated counts as EF0) |
+| Hail | its size in inches (1 in = 1, 2 in = 2) |
+| Wind gust (measured or estimated) | (mph − 40) ÷ 18 (58 mph = 1, 76 mph = 2) |
+| Wind damage (trees, wires, buildings) | 1 |
+| Flash flooding | 1 |
+| Other flooding | ½ |
+| Rain total | inches above 1 (3 in = 2) |
+| Snow total | (inches − 2) ÷ 4 (6 in = 1, 10 in = 2) |
+| Ice accumulation | inches ÷ ¼ |
+| Lightning damage, blizzard, dust storm, tropical storm | 1 |
+
+```
+points = 20 × Σ over kinds of report ( closeness × units of the strongest report of that kind )
+closeness = 1 − distance ÷ 15 mi        (1 at your location, 0 at 15 miles)
+```
+
+- **Linear and uncapped**, like everything else: twice the hail, or twice as close, gives twice the points. An EF-5 at your location adds 180.
+- **Counted once per kind:** the strongest report of each kind counts, so five reports of the same tornado count once. Different kinds add up, such as a tornado plus hail.
+- **Timing:** events (tornadoes, hail, wind, floods) count in the hour they happened. Totals (rain, snow, ice) count across the 12 hours around the report, matching the 12-hour snow and ice windows.
+- **Left out:** marine reports, waterspouts and funnel clouds that didn't touch down.
+- **On top of the 100:** these points are added on top of the 13 factors and the combination bonuses, and before the alert floors.
+- **Examples:**
+  - An EF-1 touching down 3 miles away adds 20 × 0.8 × 5 = **80**.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **207 (Destructive)**: 92 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+- **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
+
+### 2.8 Why these weights (and the two changes I made)
 
 I kept your starting weights for every factor group:
 
@@ -213,7 +247,7 @@ Two changes:
 
 I also tried moving weight from sky cover to visibility (12 / 1 instead of 10 / 3). It moved the blizzard example by about 0.1 points, so I kept your weights. The precipitation multipliers (§2.4) were the right lever for making single hazards count.
 
-### 2.8 Physical limits (not caps)
+### 2.9 Physical limits (not caps)
 
 A few inputs cannot physically go past a certain point, so their factor can only go so high:
 
@@ -449,6 +483,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   1. **What the nearest weather station measured**, for every hour it has: temperature, humidity, wind, gusts, visibility, rain-gauge amount, reported precipitation type and intensity, thunder, pressure and clouds. These come from the Iowa Environmental Mesonet (IEM) archive of airport reports.
   2. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past air quality and UV.
 - **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
+- **NWS storm reports count too** (§2.7): tornadoes, hail, wind damage and measured gusts, flooding, and rain/snow/ice totals within 15 miles. A day when a tornado touched down nearby scores far higher than one with just a warning.
 - **Past NWS alerts set the same floors as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM, so its peak is 75 (Severe); the weather alone scored 39.2.
 - **Limits:** some small automated stations (AWOS, like Caro) can't detect thunder, and a station can miss a storm a few miles away. That's another reason the alert floors matter.
 - **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.

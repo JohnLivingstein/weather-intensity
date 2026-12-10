@@ -4,6 +4,7 @@
 // Node 18+ (the live check passes its own fetch headers).
 
 import { loadClimatology } from './climate.js';
+import { stormReportKind, STORM_REPORTS } from './scoring.js';
 
 export const FALLBACK_LOCATION = { lat: 43.6282, lon: -83.5572 };
 
@@ -552,10 +553,13 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     const stationId = snap.station?.id || snap.stationList?.[0]?.id;
     const startMs = Math.floor(now / HOUR) * HOUR - (pastDays + 1) * 24 * HOUR;
     const day = (t) => new Date(t).toISOString().slice(0, 10);
-    const [obs, alerts] = await Promise.allSettled([
+    const [obs, alerts, reports] = await Promise.allSettled([
       stationId ? loadPastObs({ stationId, startMs, endMs: now, getJSON }) : Promise.resolve(null),
       loadPastAlerts({ lat, lon, startDay: day(startMs), endDay: day(now + 24 * HOUR), getJSON }),
+      loadStormReports({ lat, lon, state: snap.place?.state, startMs: startMs - 12 * HOUR, endMs: now + HOUR, getJSON }),
     ]);
+    snap.stormReports = reports.status === 'fulfilled' ? reports.value : null;
+    if (reports.status === 'rejected') errors.stormReports = reports.reason?.message;
     snap.pastObs = obs.status === 'fulfilled' ? obs.value : null;
     snap.pastObsStation = stationId;
     snap.pastAlerts = alerts.status === 'fulfilled' ? alerts.value : null;
@@ -582,7 +586,7 @@ const shiftDay = (day, n) => {
  * ago), plus past air quality where it exists (about 2022 on). Returns a
  * snapshot-shaped object the scoring code can use like a forecast.
  */
-export async function loadArchiveDay({ lat, lon, day, stationId = null, getJSON = makeGetJSON() }) {
+export async function loadArchiveDay({ lat, lon, day, stationId = null, state = null, getJSON = makeGetJSON() }) {
   const range = { start_date: shiftDay(day, -1), end_date: shiftDay(day, 1) };
   const common = { latitude: fix(lat), longitude: fix(lon), timeformat: 'unixtime', timezone: 'auto', ...range };
   const archUrl = 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({
@@ -592,10 +596,11 @@ export async function loadArchiveDay({ lat, lon, day, stationId = null, getJSON 
   });
   const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({ ...common, hourly: 'us_aqi,uv_index' });
   const dayStart = Date.parse(`${day}T00:00:00Z`);
-  const [arch, aq, obs, alerts] = await Promise.allSettled([
+  const [arch, aq, obs, alerts, reports] = await Promise.allSettled([
     getJSON(archUrl), getJSON(aqUrl),
     stationId ? loadPastObs({ stationId, startMs: dayStart - 12 * HOUR, endMs: dayStart + 36 * HOUR, getJSON }) : Promise.resolve(null),
     loadPastAlerts({ lat, lon, startDay: range.start_date, endDay: range.end_date, getJSON }),
+    loadStormReports({ lat, lon, state, startMs: dayStart - 18 * HOUR, endMs: dayStart + 42 * HOUR, getJSON }),
   ]);
   if (arch.status !== 'fulfilled') throw new Error(arch.reason?.message || 'the weather archive did not answer');
   const om = omSeries(arch.value);
@@ -606,7 +611,9 @@ export async function loadArchiveDay({ lat, lon, day, stationId = null, getJSON 
     alerts: [], ens: null, timeZone: arch.value.timezone, fetchedAt: Date.parse(`${day}T12:00:00Z`),
     pastObs: obs.status === 'fulfilled' ? obs.value : null, pastObsStation: stationId,
     pastAlerts: alerts.status === 'fulfilled' ? alerts.value : null,
+    stormReports: reports.status === 'fulfilled' ? reports.value : null,
     errors: {
+      ...(reports.status === 'rejected' ? { stormReports: reports.reason?.message } : {}),
       ...(hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' }),
       ...(obs.status === 'rejected' ? { pastObs: obs.reason?.message } : {}),
       ...(alerts.status === 'rejected' ? { pastAlerts: alerts.reason?.message } : {}),
@@ -730,4 +737,52 @@ export async function loadPastAlerts({ lat, lon, startDay, endDay, getJSON }) {
   const j = await getJSON(`${IEM}/json/vtec_events_bypoint.py?` + new URLSearchParams({ lat: fix(lat), lon: fix(lon), sdate: startDay, edate: endDay }));
   return (j.events || []).filter((e) => e.name && e.issue && e.expire)
     .map((e) => ({ event: e.name, onset: e.issue, ends: e.expire, source: 'IEM' }));
+}
+
+/* ---- NWS Local Storm Reports (what actually happened) ---- */
+
+const toRad = (d) => (d * Math.PI) / 180;
+/** Great-circle distance in miles and the compass direction from (lat0, lon0) to (lat, lon). */
+export function distanceAndDirection(lat0, lon0, lat, lon) {
+  const dLat = toRad(lat - lat0), dLon = toRad(lon - lon0);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat0)) * Math.cos(toRad(lat)) * Math.sin(dLon / 2) ** 2;
+  const mi = 2 * 3958.8 * Math.asin(Math.sqrt(a));
+  const y = Math.sin(dLon) * Math.cos(toRad(lat));
+  const x = Math.cos(toRad(lat0)) * Math.sin(toRad(lat)) - Math.sin(toRad(lat0)) * Math.cos(toRad(lat)) * Math.cos(dLon);
+  const brg = (Math.atan2(y, x) * 180) / Math.PI;
+  const dir = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((brg + 360) % 360) / 45) % 8];
+  return { mi, dir };
+}
+
+/** Accumulation reports (totals) as opposed to events at a moment. */
+export const TOTAL_KINDS = new Set(['rain', 'snow', 'ice']);
+
+/**
+ * NWS storm reports within the scoring radius of (lat, lon) between startMs
+ * and endMs, from IEM's archive (by state, so it's one small request).
+ * Each: { t, kind, typetext, magnitude, ef, distanceMi, dir, place, remark, total }.
+ */
+export async function loadStormReports({ lat, lon, state, startMs, endMs, getJSON }) {
+  const iso = (t) => new Date(t).toISOString().slice(0, 16) + 'Z';
+  const q = new URLSearchParams({ sts: iso(startMs), ets: iso(endMs) });
+  if (state) q.set('states', state);
+  const j = await getJSON(`${IEM}/geojson/lsr.geojson?${q}`);
+  const out = [];
+  for (const f of j.features || []) {
+    const p = f.properties || {};
+    const kind = stormReportKind(p.typetext);
+    if (!kind) continue;
+    const [rlon, rlat] = f.geometry?.coordinates || [p.lon, p.lat];
+    const { mi, dir } = distanceAndDirection(lat, lon, rlat, rlon);
+    if (mi > STORM_REPORTS.radiusMi) continue;
+    const ef = /\bEF[- ]?([0-5])\b/i.exec(p.remark || '')?.[1];
+    out.push({
+      t: Date.parse(p.valid.endsWith('Z') ? p.valid : `${p.valid}Z`), kind, typetext: p.typetext,
+      magnitude: p.magnitude == null || p.magnitude === '' ? null : Number(p.magnitude),
+      ef: ef != null ? Number(ef) : null, distanceMi: Math.round(mi * 10) / 10, dir,
+      place: [p.city, p.county ? `${p.county} County` : null].filter(Boolean).join(', '),
+      remark: (p.remark || '').slice(0, 200), total: TOTAL_KINDS.has(kind),
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
 }

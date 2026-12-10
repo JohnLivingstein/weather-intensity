@@ -251,7 +251,8 @@ function renderImpact(r) {
  * weather total and any alert floor.
  */
 function appendBreakdown(container, { factors, raw, floor, heading = 'Points by factor' }) {
-  const singles = factors.filter((f) => !f.combo);
+  const singles = factors.filter((f) => !f.combo && !f.extra);
+  const reported = factors.find((f) => f.key === 'stormReports');
   const combos = factors.filter((f) => f.combo && !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
   const scored = singles.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
   const zero = singles.filter((f) => !f.missing && f.points === 0);
@@ -259,8 +260,8 @@ function appendBreakdown(container, { factors, raw, floor, heading = 'Points by 
   const maxPts = Math.max(1, ...scored.map((f) => f.points), ...combos.map((f) => f.points));
   const row = (f) => h('li', { class: f.combo ? 'row combo' : 'row' },
     h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label),
-      h('span', { class: 'row-pts' }, `${f.combo ? '+' : ''}${fmt(f.points, 1)}`, h('small', {}, f.combo ? ` / ${f.weight} if both severe` : ` / ${f.weight} at severe`))),
-    h('div', { class: 'row-val' }, f.combo ? `${f.display} · ${f.scaleNote}` : `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
+      h('span', { class: 'row-pts' }, `${f.combo || f.extra ? '+' : ''}${fmt(f.points, 1)}`, h('small', {}, f.combo ? ` / ${f.weight} if both severe` : f.extra ? ` (${fmt(f.s, 2)} units)` : ` / ${f.weight} at severe`))),
+    h('div', { class: 'row-val' }, f.combo || f.extra ? `${f.display} · ${f.scaleNote}` : `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
     h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
     f.source ? h('div', { class: 'row-src' }, `Source: ${f.source}`) : null,
   );
@@ -276,6 +277,12 @@ function appendBreakdown(container, { factors, raw, floor, heading = 'Points by 
   container.append(ul);
   if (zero.length) {
     container.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${lowerFirst(f.display)}`).join(' · ')}`));
+  }
+  // What actually happened nearby (NWS storm reports), when they were looked up.
+  if (reported) {
+    container.append(h('h3', { class: 'combo-head' }, 'What actually happened nearby'));
+    if (reported.points > 0) container.append(h('ul', { class: 'rows' }, row({ ...reported, combo: false })));
+    else container.append(h('div', { class: 'zero-list' }, `No storm reports within 15 miles (tornadoes, hail, wind damage, flooding, rain or snow totals).`));
   }
   // Combination bonuses: extra points when two hazards happen together.
   container.append(h('h3', { class: 'combo-head' }, 'Worse together'));
@@ -514,7 +521,7 @@ let fsView = null;      // { start, end }: the slice of fsData.items on screen (
 let fsViewStart = 0;    // start of the slice currently drawn (to map the selection)
 
 /** Factor key → its label (single factors and combination bonuses). */
-const FACTOR_LABELS = Object.fromEntries([...IMPACT_FACTORS, ...COMBINATIONS].map((f) => [f.key, f.label]));
+const FACTOR_LABELS = { ...Object.fromEntries([...IMPACT_FACTORS, ...COMBINATIONS].map((f) => [f.key, f.label])), stormReports: 'Reported storms nearby' };
 
 function fsChips(list) {
   const zoom = $('fs-zoom');
@@ -806,7 +813,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 3; // 2: station measurements + past NWS alerts; 3: only weather-intensity alerts set floors
+const HISTORY_REV = 4; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -835,6 +842,7 @@ function slimDay(d) {
     peak: { t: d.peak.t, score: round1(d.peak.score), raw: d.peak.raw != null ? round1(d.peak.raw) : undefined, band: d.peak.band, top, floor: d.peak.floor || undefined },
     low: { t: d.low.t, score: round1(d.low.score), band: d.low.band },
     alerts: d.alerts?.length ? d.alerts : undefined,
+    reports: d.reports?.length ? d.reports : undefined,
     hourlyS: d.hourly?.length
       ? { t0: d.hourly[0].t, s: d.hourly.map((x) => x.s), ...(d.hourly.some((x) => x.f) ? { f: d.hourly.map((x) => x.f || null) } : {}) }
       : d.hourlyS,
@@ -954,6 +962,12 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
     panel.append(h('p', { class: 'day-alerts' }, h('strong', {}, 'NWS alerts that day: '),
       e.alerts.map((a) => `${a.event} ${span(a)}${alertExclusion(a) ? ' (doesn\'t affect the score)' : ''}`).join(' · ')));
   }
+  if (e.reports?.length) {
+    const what = (rp) => `${rp.typetext.toLowerCase().replace('tstm', 'thunderstorm').replace('wnd', 'wind').replace('gst', 'gust').replace('dmg', 'damage')}`
+      + `${rp.magnitude != null ? ` ${rp.magnitude}` : ''}${rp.ef != null ? ` (EF${rp.ef})` : ''}`;
+    panel.append(h('p', { class: 'day-alerts' }, h('strong', {}, 'Storm reports within 15 mi: '),
+      e.reports.map((rp) => `${timeFmt(rp.t, tz, { hour: 'numeric', minute: '2-digit' })} ${what(rp)}, ${fmt(rp.distanceMi, 0)} mi ${rp.dir}`).join(' · ')));
+  }
   if (e.peak.floor) panel.append(h('p', { class: 'day-alerts' }, `The peak was raised to ${e.peak.floor.floor} by the ${e.peak.floor.event} (weather alone: ${fmt(e.peak.raw, 1)}).`));
   if (note) panel.append(h('p', { class: 'lookup-note' }, note));
 
@@ -981,7 +995,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v4:${lat.toFixed(1)},${lon.toFixed(1)}`; // v4: only weather-intensity alerts set floors
+const lookupKey = (lat, lon) => `wi-lookup-v5:${lat.toFixed(1)},${lon.toFixed(1)}`; // v5: storm reports count
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
@@ -1036,7 +1050,7 @@ async function lookUpDay(day) {
   lookupMessage(`Looking up ${timeFmt(Date.parse(`${day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}…`);
   try {
     const stationId = r.location.nearestStation || r.location.station?.id || null;
-    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, getJSON: makeGetJSON() });
+    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, state: r.location.state, getJSON: makeGetJSON() });
     const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
       : key === 'airQuality' || key === 'uv' ? 'No air-quality record for that date (records start around 2022).'
         : 'No record for this hour.');
@@ -1051,7 +1065,8 @@ async function lookUpDay(day) {
     parts.push(entry.measuredHours
       ? `Measured at station ${stationId} for ${entry.measuredHours} of ${entry.hours} hours; the ERA5 weather archive fills in the rest.`
       : `No station measurements${snap.errors.pastObs ? ` (${snap.errors.pastObs})` : ' for that date'}; rebuilt from the ERA5 weather archive (a model of past weather, which can miss small storms).`);
-    parts.push(snap.pastAlerts ? 'NWS alerts from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
+    parts.push(snap.pastAlerts ? 'NWS alerts and storm reports from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
+    if (!snap.stormReports) parts.push(`Storm reports unavailable${snap.errors.stormReports ? ` (${snap.errors.stormReports})` : ''}.`);
     if (snap.errors.aq) parts.push('No air-quality record that far back.');
     entry.note = parts.join(' ');
     cache[day] = entry;
