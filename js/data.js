@@ -312,6 +312,14 @@ export function omHourEndingValue(series, name, t) {
 export function omSumBetween(series, name, t0, t1) {
   if (!series || !series[name]) return null;
   let sum = 0, n = 0;
+  if (series.index && t0 % HOUR === 0 && t1 % HOUR === 0) {
+    // hour-aligned window: look up the stamps directly (hour-ending t0+1h … t1)
+    for (let t = t0 + HOUR; t <= t1; t += HOUR) {
+      const i = series.index.get(t);
+      if (i !== undefined && series[name][i] != null) { sum += series[name][i]; n++; }
+    }
+    return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+  }
   for (let i = 0; i < series.times.length; i++) {
     const end = series.times[i], start = end - HOUR;
     if (start >= t0 && end <= t1 && series[name][i] != null) { sum += series[name][i]; n++; }
@@ -338,21 +346,21 @@ export function localParts(t, timeZone) {
 
 const fix = (x) => Number(x).toFixed(4);
 
-export function openMeteoForecastUrl(lat, lon) {
+export function openMeteoForecastUrl(lat, lon, pastDays = 31) {
   return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,visibility,cloud_cover,pressure_msl,weather_code',
-    past_days: '31', forecast_days: '8', // 30-day history + 7-day outlook (and their 6-h windows)
+    past_days: String(pastDays), forecast_days: '8', // history to rebuild + 7-day outlook (and their 6-h windows)
     temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
     timeformat: 'unixtime', timezone: 'auto',
   });
 }
 
-export function openMeteoAirQualityUrl(lat, lon) {
+export function openMeteoAirQualityUrl(lat, lon, pastDays = 31) {
   return 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     current: 'us_aqi,uv_index', hourly: 'us_aqi,uv_index',
-    past_days: '31', forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
+    past_days: String(pastDays), forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
   });
 }
 
@@ -393,7 +401,12 @@ function withIndex(ens) {
  * snapshot.errors and the scoring uses whatever loaded.
  * @param {{lat:number, lon:number, getJSON?:Function, storage?:Storage, now?:number, onProgress?:Function}} o
  */
-export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, now = Date.now(), onProgress = () => {} }) {
+/**
+ * @param {number} [o.pastDays] how many past days to fetch for history (Open-Meteo allows up to 92).
+ *   The app asks for 92 when its saved history has gaps and 3 otherwise.
+ */
+export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, now = Date.now(), onProgress = () => {}, pastDays = 31 }) {
+  pastDays = Math.max(2, Math.min(92, Math.round(pastDays)));
   const errors = {};
   const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null, ens: null };
   const pt = `${fix(lat)},${fix(lon)}`;
@@ -457,7 +470,7 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     })
     .catch((e) => { errors.alerts = e.message; });
 
-  const omPart = getJSON(openMeteoForecastUrl(lat, lon))
+  const omPart = getJSON(openMeteoForecastUrl(lat, lon, pastDays))
     .then((j) => { snap.om = omSeries(j); snap.omTimeZone = j.timezone; onProgress('om-forecast'); })
     .catch((e) => { errors.om = e.message; });
 
@@ -478,7 +491,7 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     }
   })();
 
-  const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon))
+  const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon, pastDays))
     .then((j) => {
       snap.aq = { series: omSeries(j), current: j.current ? { aqi: j.current.us_aqi ?? null, uv: j.current.uv_index ?? null, time: j.current.time * 1000 } : null };
       onProgress('om-aq');

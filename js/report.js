@@ -68,6 +68,15 @@ function windowAmount(gridW, omW, omWhat) {
 function omFreezingSumBetween(om, t0, t1) {
   if (!om || !om.precipitation || !om.weather_code) return null;
   let sum = 0, n = 0;
+  if (om.index && t0 % HOUR === 0 && t1 % HOUR === 0) {
+    for (let t = t0 + HOUR; t <= t1; t += HOUR) {
+      const i = om.index.get(t);
+      if (i === undefined || om.precipitation[i] == null) continue;
+      n++;
+      if ([56, 57, 66, 67].includes(om.weather_code[i])) sum += om.precipitation[i];
+    }
+    return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+  }
   for (let i = 0; i < om.times.length; i++) {
     const end = om.times[i], start = end - HOUR;
     if (start < t0 || end > t1 || om.precipitation[i] == null) continue;
@@ -331,7 +340,9 @@ function buildHistory(snap, now, tz) {
   const today = dayKeyOf(now, tz);
   const h0 = Math.floor(now / HOUR) * HOUR;
   const days = new Map();
-  for (let t = h0 - (HISTORY_DAYS + 1) * 24 * HOUR; t < h0; t += HOUR) {
+  // Every past hour the snapshot has (3 days on a normal refresh, up to 92 when filling gaps).
+  const first = Math.max(snap.om.times[0], h0 - 93 * 24 * HOUR);
+  for (let t = Math.ceil(first / HOUR) * HOUR; t < h0; t += HOUR) {
     const day = dayKeyOf(t, tz);
     if (day >= today) continue;
     const fc = forecastConditions(snap, t);

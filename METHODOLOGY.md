@@ -413,13 +413,17 @@ A forecast can be confident or shaky, so the app runs the same Impact formula on
 - **The day panel** also names the factor the versions disagree about most at the day's peak, e.g. "precipitation: 0–16 points".
 - The ensemble is downloaded at most every 3 hours (about 250 KB). "Now" has no range, because it is observed.
 
-**History (past 30 days)**
+**History: every day's peak and low**
 
-The app rebuilds each of the last 30 days hour by hour and scores every hour with the same formula, so a day appears even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
+The app rebuilds past days hour by hour and scores every hour with the same formula, so a day is recorded even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
 
-- **Sources:** the Open-Meteo forecast service's record of the past 31 days, which comes from its models' first hours rather than station measurements, plus past air quality and UV.
+- **Sources:** the Open-Meteo forecast service's record of past weather, which comes from its models' first hours rather than station measurements, plus past air quality and UV.
 - **Thunder** counts only where the model recorded a thunderstorm (yes/no). **Past alerts** aren't available, so history has no alert floors.
-- **Saved on the phone:** each rebuilt day is stored, so history keeps growing past 30 days (up to 120).
+- **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.
+- **Kept indefinitely on the phone:**
+  - The newest 60 days keep every detail.
+  - Older days keep a compact record of about 0.4 KB: peak and low with their times, hours per band, the top 3 factors at the peak, and the 24 hourly scores. Ten years of days is about 1.5 MB.
+- **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
 **Precipitation rate:**
 

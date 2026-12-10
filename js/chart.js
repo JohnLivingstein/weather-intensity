@@ -136,13 +136,17 @@ export function renderChart(host, tip, items, opts = {}) {
     svg.append(el('path', { class: 'range-top', d: top }));
   }
 
-  // Hour labels when zoomed into a day; otherwise day dividers and day names.
+  // Zoomed in (≤ 48 h): hour labels, with the day's name where a new day starts.
+  // A week: day dividers and day names.
   if (!dense) {
     const every = slot >= 30 ? 1 : slot >= 15 ? 2 : 3;
+    const dayStarts = items.map((d, i) => (i > 0 && d.day !== items[i - 1].day ? i : -1)).filter((i) => i > 0);
+    const nearDayStart = (i) => dayStarts.some((b) => b !== i && Math.abs(b - i) < every);
     items.forEach((d, i) => {
-      if (i % every !== 0 && !d.isNow) return;
-      const t = el('text', { class: d.isNow ? 'now-label' : 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
-      t.textContent = d.isNow ? 'Now' : d.hourLabel || '';
+      const newDay = dayStarts.includes(i);
+      if (!d.isNow && !newDay && (i % every !== 0 || nearDayStart(i))) return; // day names win over hour labels
+      const t = el('text', { class: d.isNow || newDay ? 'now-label' : 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
+      t.textContent = d.isNow ? 'Now' : newDay ? d.dayLabel : d.hourLabel || '';
       svg.append(t);
     });
   }
@@ -150,8 +154,8 @@ export function renderChart(host, tip, items, opts = {}) {
   const label = (from, to) => {
     const width = (to - from) * slot;
     if (!dense || width < 22) return;
-    const t = el('text', { class: from === 0 ? 'now-label' : 'axis-label', x: xOf(from) + width / 2, y: H - 6, 'text-anchor': 'middle' });
-    t.textContent = from === 0 ? 'Today' : items[from].dayLabel;
+    const t = el('text', { class: items[from].isNow ? 'now-label' : 'axis-label', x: xOf(from) + width / 2, y: H - 6, 'text-anchor': 'middle' });
+    t.textContent = items[from].dayLabel;
     svg.append(t);
   };
   for (let i = 1; i <= n; i++) {
@@ -240,7 +244,7 @@ export function renderChart(host, tip, items, opts = {}) {
   });
 
   host.append(svg);
-  return { yMax, show, hide, current: () => current, size: { w: W, h: H } };
+  return { yMax, show, hide, current: () => current, size: { w: W, h: H }, plot: { l: m.l, w: pw, W } };
 }
 
 /**
@@ -298,16 +302,27 @@ export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, 
     }
   }
 
+  // Many days (pinched out over months): touching columns instead of separate rounded bars.
+  const thin = slot < 6;
+  const w = thin ? slot + 0.3 : bw;
+  // Date labels: a week apart for a month or so; month starts for longer; years for very long spans.
+  const labelAt = (d, i) => {
+    if (n <= 45) return (n - 1 - i) % 7 === 0 ? d.label : null;
+    if (!d.day.endsWith('-01')) return null;
+    if (slot * 30 >= 30) return d.monthLabel;
+    return d.day.endsWith('-01-01') ? d.day.slice(0, 4) : null;
+  };
   const bars = days.map((d, i) => {
-    const x = xOf(i) + (slot - bw) / 2;
+    const x = thin ? xOf(i) : xOf(i) + (slot - bw) / 2;
     const top = y(d.peak);
-    const bottom = Math.max(top + 3, y(d.low));
-    const r = Math.min(3, bw / 2);
-    const bar = el('rect', { class: `hbar band-${d.bandKey}`, x: x.toFixed(2), y: top.toFixed(2), width: bw.toFixed(2), height: (bottom - top).toFixed(2), rx: r, ry: r });
+    const bottom = Math.max(top + (thin ? 1.5 : 3), y(d.low));
+    const r = thin ? 0 : Math.min(3, bw / 2);
+    const bar = el('rect', { class: `hbar band-${d.bandKey}`, x: x.toFixed(2), y: top.toFixed(2), width: w.toFixed(2), height: (bottom - top).toFixed(2), rx: r, ry: r });
     svg.append(bar);
-    if (d.showLabel) {
+    const text = labelAt(d, i);
+    if (text) {
       const t = el('text', { class: 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
-      t.textContent = d.label;
+      t.textContent = text;
       svg.append(t);
     }
     return bar;
@@ -371,5 +386,5 @@ export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, 
     else if (e.key === 'End') { show(n - 1); e.preventDefault(); }
   });
   host.append(svg);
-  return { yMax, show, hide, select: (i) => show(i, false), current: () => current, size: { w: W, h: H } };
+  return { yMax, show, hide, select: (i) => show(i, false), current: () => current, size: { w: W, h: H }, plot: { l: m.l, w: pw, W } };
 }

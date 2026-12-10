@@ -1,13 +1,14 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport } from './report.js';
-import { BANDS, bandRange, fmt, IMPACT_FACTORS, COMBINATIONS } from './scoring.js';
+import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS } from './scoring.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
 
 const LS_REPORT = 'wi-last-report-v1';
 const LS_VERSION = 'wi-app-version';    // last version this phone ran, to announce updates
 const STALE_AFTER_MS = 5 * 60e3;   // refresh again when reopened after this long
+const HOUR = 3600e3;
 const $ = (id) => document.getElementById(id);
 
 const state = { report: null, loading: false, lastRefresh: 0, live: false };
@@ -73,8 +74,10 @@ async function refresh() {
     const pos = await getPosition();
     setStatus('Fetching weather…');
     let done = 0;
+    const pastDays = pastDaysNeeded(pos.lat, pos.lon);
+    if (pastDays > 3) setStatus('Fetching weather and filling in past days…');
     const snap = await loadSnapshot({
-      lat: pos.lat, lon: pos.lon, getJSON: makeGetJSON(), storage: safeStorage(),
+      lat: pos.lat, lon: pos.lon, getJSON: makeGetJSON(), storage: safeStorage(), pastDays,
       onProgress: (step) => {
         if (step === 'climo-year') setStatus(`Building 30-year normals… ${++done}/30`);
       },
@@ -88,7 +91,9 @@ async function refresh() {
     state.report = report;
     state.live = true;
     state.lastRefresh = Date.now();
-    try { localStorage.setItem(LS_REPORT, JSON.stringify(report)); } catch { /* full */ }
+    if (pastDays > 3) markBackfill(pos.lat, pos.lon);
+    // History is saved separately (see mergeHistory), so the saved copy of the report leaves it out.
+    try { localStorage.setItem(LS_REPORT, JSON.stringify({ ...report, history: [] })); } catch { /* full */ }
     render(report, { live: true });
   } catch (e) {
     const cached = state.report || loadCached();
@@ -460,14 +465,16 @@ function renderDayDetail(g, items, r) {
 }
 
 /* ------------------------------------------------------------------ */
-/* Full-screen chart (the 7-day outlook or the past days)              */
+/* Full-screen chart (the 7-day outlook or the past days), with pinch zoom */
 /* ------------------------------------------------------------------ */
 let fsOpen = false;
 let fsMode = 'outlook'; // 'outlook' | 'history'
-let fsZoom = 'all';     // 'all' or a day key
+let fsChip = 'all';     // the chip last tapped
 let fsApi = null;
-let fsDraw = null;      // () => chart API: redraws the current full-screen chart at its current size
 let fsOpener = null;    // the expand button that opened it (focus returns there)
+let fsData = null;      // { items, kind: 'hours'|'days', draw(slice) → chart API, describe(view) }
+let fsView = null;      // { start, end }: the slice of fsData.items on screen (pinch changes it)
+let fsViewStart = 0;    // start of the slice currently drawn (to map the selection)
 
 /** Factor key → its label (single factors and combination bonuses). */
 const FACTOR_LABELS = Object.fromEntries([...IMPACT_FACTORS, ...COMBINATIONS].map((f) => [f.key, f.label]));
@@ -476,18 +483,31 @@ function fsChips(list) {
   const zoom = $('fs-zoom');
   zoom.textContent = '';
   for (const c of list) {
-    const b = h('button', { type: 'button', class: `fs-chip band-${c.bandKey}`, 'aria-pressed': String(fsZoom === c.key), disabled: c.disabled || null },
+    const b = h('button', { type: 'button', class: `fs-chip band-${c.bandKey}`, 'aria-pressed': String(fsChip === c.key), disabled: c.disabled || null },
       h('span', { class: 'swatch' }), h('span', { class: 'fs-chip-name' }, c.label), c.sub ? h('span', { class: 'fs-chip-sub' }, c.sub) : null);
-    b.addEventListener('click', () => { fsZoom = c.key; renderFullscreen(); });
+    b.addEventListener('click', () => { fsChip = c.key; renderFullscreen(); });
     zoom.append(b);
   }
   zoom.querySelector('[aria-pressed="true"]')?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
 }
 
-function fsShow(draw, focus) {
-  fsDraw = draw;
-  fsApi = draw();
-  if (focus != null) fsApi.show(focus);
+/** Draw the current view; keep the picked hour/day if it is still on screen. */
+function fsDrawView({ focus = null, keep = true } = {}) {
+  const prev = keep && fsApi && fsApi.current() >= 0 ? fsViewStart + fsApi.current() : null;
+  const { start, end } = fsView;
+  fsViewStart = start;
+  fsApi = fsData.draw(fsData.items.slice(start, end));
+  const target = focus ?? prev;
+  if (target != null && target >= start && target < end) fsApi.show(target - start);
+  const { title, sub } = fsData.describe(fsView);
+  $('fs-title').textContent = title;
+  $('fs-sub').textContent = sub;
+}
+
+function fsSet(data, start, end, focus = null) {
+  fsData = data;
+  fsView = { start, end };
+  fsDrawView({ focus, keep: false });
 }
 
 function renderFullscreen() {
@@ -495,13 +515,15 @@ function renderFullscreen() {
   if (fsMode === 'history') renderFsHistory(); else renderFsOutlook();
 }
 
+const zoomedNote = (from, to) => `Showing ${from} – ${to} · pinch out for more`;
+
 function renderFsOutlook() {
   const items = lastChartItems;
   const r = state.report;
   if (!items) return;
   const tz = r.location.timeZone;
   const groups = groupDays(items);
-  if (fsZoom !== 'all' && !groups.some((g) => g.day === fsZoom)) fsZoom = 'all';
+  if (fsChip !== 'all' && !groups.some((g) => g.day === fsChip)) fsChip = 'all';
   const weekPeak = items.reduce((a, d, i) => (d.score > items[a].score ? i : a), 0);
   fsChips([
     { key: 'all', label: '7 days', sub: String(shown(items[weekPeak].score)), bandKey: items[weekPeak].bandKey },
@@ -511,57 +533,145 @@ function renderFsOutlook() {
       return { key: g.day, label: g.label, sub: `${shown(p.score)}${pm ? ` ±${pm}` : ''}`, bandKey: p.bandKey };
     }),
   ]);
-  const hint = 'Drag across the chart to read any hour. Tap a day above to zoom in.';
-  if (fsZoom === 'all') {
-    $('fs-title').textContent = 'Next 7 days';
-    $('fs-sub').textContent = `Peak ${shown(items[weekPeak].score)} (${items[weekPeak].bandLabel}) ${items[weekPeak].longLabel}`;
-    fsShow(() => renderChart($('fs-chart'), $('fs-readout'), items, { fixedTip: true, placeholder: hint }));
-    return;
-  }
-  const g = groups.find((x) => x.day === fsZoom);
-  const sel = items.slice(g.first, g.last + 1);
-  const p = items[g.peak];
-  const rg = g.peak !== 0 ? (r.days || []).find((d) => d.day === g.day)?.range : null;
-  $('fs-title').textContent = g.label === 'Today' ? 'Today' : timeFmt(p.t, tz, { weekday: 'long', month: 'short', day: 'numeric' });
-  $('fs-sub').textContent = `Peak ${shown(p.score)} (${p.bandLabel}) ${g.peak === 0 ? 'right now' : `at ${timeFmt(p.t, tz, { hour: 'numeric' })}`}${rg ? ` · likely ${shown(rg.lo)}–${shown(rg.hi)}` : ''}`;
-  fsShow(() => renderChart($('fs-chart'), $('fs-readout'), sel, { fixedTip: true, placeholder: hint }), g.peak - g.first);
+  const hint = 'Drag to read any hour · pinch to zoom · tap a day above.';
+  const data = {
+    items, kind: 'hours',
+    draw: (slice) => renderChart($('fs-chart'), $('fs-readout'), slice, { fixedTip: true, placeholder: hint }),
+    describe: ({ start, end }) => {
+      const g = groups.find((x) => x.first === start && x.last + 1 === end);
+      if (start === 0 && end === items.length) {
+        return { title: 'Next 7 days', sub: `Peak ${shown(items[weekPeak].score)} (${items[weekPeak].bandLabel}) ${items[weekPeak].longLabel}` };
+      }
+      if (g) {
+        const p = items[g.peak];
+        const rg = g.peak !== 0 ? (r.days || []).find((d) => d.day === g.day)?.range : null;
+        return {
+          title: g.label === 'Today' ? 'Today' : timeFmt(p.t, tz, { weekday: 'long', month: 'short', day: 'numeric' }),
+          sub: `Peak ${shown(p.score)} (${p.bandLabel}) ${g.peak === 0 ? 'right now' : `at ${timeFmt(p.t, tz, { hour: 'numeric' })}`}${rg ? ` · likely ${shown(rg.lo)}–${shown(rg.hi)}` : ''}`,
+        };
+      }
+      return { title: 'Next 7 days', sub: zoomedNote(items[start].longLabel, items[end - 1].longLabel) };
+    },
+  };
+  if (fsChip === 'all') { fsSet(data, 0, items.length); return; }
+  const g = groups.find((x) => x.day === fsChip);
+  fsSet(data, g.first, g.last + 1, g.peak);
 }
 
 function renderFsHistory() {
   const r = state.report;
   const tz = r.location.timeZone;
-  const days = historyDays;
-  if (!days.length) { closeFullscreen(); return; }
-  const hasHours = (d) => (d.entry.hourly || []).length > 0;
-  if (fsZoom !== 'all' && !days.some((d) => d.entry.day === fsZoom && hasHours(d))) fsZoom = 'all';
-  const worst = days.reduce((a, b) => (b.peak > a.peak ? b : a), days[0]);
+  const all = historyAll;
+  if (!all.length) { closeFullscreen(); return; }
+  const recent = all.slice(-30);
+  const hasHours = (d) => (d.entry.hourly || []).length > 0 || !!d.entry.hourlyS;
+  if (!['all', '30'].includes(fsChip) && !all.some((d) => d.day === fsChip && hasHours(d))) fsChip = '30';
+  const worstOf = (list) => list.reduce((a, b) => (b.peak > a.peak ? b : a), list[0]);
+  const worstAll = worstOf(all), worst30 = worstOf(recent);
   fsChips([
-    { key: 'all', label: `${days.length} days`, sub: String(shown(worst.peak)), bandKey: worst.bandKey },
-    ...days.map((d) => ({ key: d.entry.day, label: d.label, sub: String(shown(d.peak)), bandKey: d.bandKey, disabled: !hasHours(d) })),
+    { key: 'all', label: `All ${all.length} days`, sub: String(shown(worstAll.peak)), bandKey: worstAll.bandKey },
+    { key: '30', label: '30 days', sub: String(shown(worst30.peak)), bandKey: worst30.bandKey },
+    ...recent.map((d) => ({ key: d.day, label: d.label, sub: String(shown(d.peak)), bandKey: d.bandKey, disabled: !hasHours(d) })),
   ]);
-  if (fsZoom === 'all') {
-    $('fs-title').textContent = `Past ${days.length} days`;
-    $('fs-sub').textContent = `Worst ${shown(worst.peak)} (${worst.bandLabel}) ${worst.longLabel}`;
-    fsShow(() => renderRangeChart($('fs-chart'), $('fs-readout'), days, {
-      fixedTip: true, placeholder: 'Drag across the chart to read any day. Tap a day above to see its hours.',
-    }));
+
+  if (fsChip === 'all' || fsChip === '30') {
+    const data = {
+      items: all, kind: 'days',
+      draw: (slice) => renderRangeChart($('fs-chart'), $('fs-readout'), slice, {
+        fixedTip: true, placeholder: 'Drag to read any day · pinch to zoom · tap a day above to see its hours.',
+      }),
+      describe: ({ start, end }) => {
+        const view = all.slice(start, end);
+        const w = worstOf(view);
+        const title = end - start === all.length ? `All ${all.length} saved days` : start === all.length - 30 && end === all.length ? 'Past 30 days' : `${end - start} days`;
+        const sub = end - start === all.length || (start === all.length - 30 && end === all.length)
+          ? `Worst ${shown(w.peak)} (${w.bandLabel}) ${w.longLabel}`
+          : zoomedNote(all[start].longLabel, all[end - 1].longLabel);
+        return { title, sub };
+      },
+    };
+    if (fsChip === 'all') fsSet(data, 0, all.length);
+    else fsSet(data, Math.max(0, all.length - 30), all.length);
     return;
   }
-  const d = days.find((x) => x.entry.day === fsZoom);
-  const e = d.entry;
-  const items = e.hourly.map((x) => {
-    const band = BANDS.find((b) => b.key === x.b) || BANDS[0];
-    return {
-      t: x.t, day: e.day, dayLabel: d.label, isNow: false, score: x.s, bandKey: band.key, bandLabel: band.label, floor: null,
-      longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }),
-      hourLabel: timeFmt(x.t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase()),
-      top: (x.top || []).map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts })),
-    };
-  });
+  const d = all.find((x) => x.day === fsChip);
+  const items = hourlyItems(d, tz);
   const peakIdx = items.reduce((a, it, i) => (it.score > items[a].score ? i : a), 0);
-  $('fs-title').textContent = timeFmt(Date.parse(`${e.day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'short', day: 'numeric' });
-  $('fs-sub').textContent = `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt} · low ${shown(e.low.score)} at ${d.lowAt}`;
-  fsShow(() => renderChart($('fs-chart'), $('fs-readout'), items, { fixedTip: true, placeholder: 'Drag across the chart to read any hour.' }), peakIdx);
+  const e = d.entry;
+  fsSet({
+    items, kind: 'hours',
+    draw: (slice) => renderChart($('fs-chart'), $('fs-readout'), slice, { fixedTip: true, placeholder: 'Drag to read any hour · pinch to zoom.' }),
+    describe: ({ start, end }) => ({
+      title: timeFmt(Date.parse(`${e.day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'short', day: 'numeric' }),
+      sub: start === 0 && end === items.length
+        ? `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt} · low ${shown(e.low.score)} at ${d.lowAt}`
+        : zoomedNote(items[start].hourLabel, items[end - 1].hourLabel),
+    }),
+  }, 0, items.length, peakIdx);
+}
+
+/* ---- Pinch to zoom: two fingers stretch or squeeze the time axis and pan it; one finger still reads values. ---- */
+const fsPointers = new Map(); // pointerId → clientX
+let fsPinch = null;            // { d0, span0, anchor }
+let fsPinchFrame = 0;
+
+function chartX(clientX) {
+  const rect = $('fs-chart').getBoundingClientRect();
+  return ((clientX - rect.left) / rect.width) * fsApi.plot.W;
+}
+
+function fsZoomAround(anchor, frac, span) {
+  const n = fsData.items.length;
+  const min = Math.min(n, fsData.kind === 'days' ? 5 : 6);
+  span = Math.max(min, Math.min(n, span));
+  let start = anchor - frac * span;
+  start = Math.max(0, Math.min(n - span, start));
+  const s0 = Math.round(start), e0 = Math.min(n, s0 + Math.round(span));
+  if (s0 === fsView.start && e0 === fsView.end) return;
+  fsView = { start: s0, end: e0 };
+  cancelAnimationFrame(fsPinchFrame);
+  fsPinchFrame = requestAnimationFrame(() => fsDrawView({ keep: !fsPinch }));
+}
+
+function wirePinch() {
+  const host = $('fs-chart');
+  const xs = () => [...fsPointers.values()];
+  const startPinch = () => {
+    const [a, b] = xs();
+    const span = fsView.end - fsView.start;
+    const mid = chartX((a + b) / 2);
+    const frac = Math.max(0, Math.min(1, (mid - fsApi.plot.l) / fsApi.plot.w));
+    fsPinch = { d0: Math.max(30, Math.abs(a - b)), span0: span, anchor: fsView.start + frac * span };
+    fsApi.hide();
+  };
+  host.addEventListener('pointerdown', (e) => {
+    fsPointers.set(e.pointerId, e.clientX);
+    if (fsPointers.size === 2 && fsData) { startPinch(); e.stopPropagation(); }
+  }, true);
+  host.addEventListener('pointermove', (e) => {
+    if (!fsPointers.has(e.pointerId)) return;
+    fsPointers.set(e.pointerId, e.clientX);
+    if (!fsPinch || fsPointers.size < 2) return;
+    e.stopPropagation(); // the chart underneath must not move its crosshair while pinching
+    const [a, b] = xs();
+    const span = fsPinch.span0 * (fsPinch.d0 / Math.max(30, Math.abs(a - b)));
+    const frac = Math.max(0, Math.min(1, (chartX((a + b) / 2) - fsApi.plot.l) / fsApi.plot.w));
+    fsZoomAround(fsPinch.anchor, frac, span);
+  }, true);
+  const end = (e) => {
+    fsPointers.delete(e.pointerId);
+    if (fsPointers.size < 2 && fsPinch) { fsPinch = null; if (fsPointers.size === 1) e.stopPropagation(); }
+  };
+  host.addEventListener('pointerup', end, true);
+  host.addEventListener('pointercancel', end, true);
+  // Trackpad pinch (and Ctrl + mouse wheel) on computers.
+  host.addEventListener('wheel', (e) => {
+    if (!e.ctrlKey || !fsData) return;
+    e.preventDefault();
+    const span = fsView.end - fsView.start;
+    const frac = Math.max(0, Math.min(1, (chartX(e.clientX) - fsApi.plot.l) / fsApi.plot.w));
+    fsZoomAround(fsView.start + frac * span, frac, span * Math.exp(e.deltaY * 0.01));
+  }, { passive: false });
 }
 
 /**
@@ -570,21 +680,19 @@ function renderFsHistory() {
  * Without this the browser would just stretch the old drawing.
  */
 const fsResize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => {
-  if (!fsOpen || !fsApi || !fsDraw) return;
+  if (!fsOpen || !fsApi || !fsData) return;
   const host = $('fs-chart');
   const w = Math.max(280, host.clientWidth), hgt = host.clientHeight;
   if (Math.abs(w - fsApi.size.w) < 2 && Math.abs(hgt - fsApi.size.h) < 2) return;
-  const keep = fsApi.current();
-  fsApi = fsDraw();
-  if (keep >= 0) fsApi.show(keep);
+  fsDrawView({ keep: true });
 }) : null;
 
 function openFullscreen(mode, opener) {
   if (fsOpen) return;
-  if (mode === 'outlook' ? !lastChartItems : !historyDays.length) return;
+  if (mode === 'outlook' ? !lastChartItems : !historyAll.length) return;
   fsOpen = true;
   fsMode = mode;
-  fsZoom = 'all';
+  fsChip = mode === 'history' ? '30' : 'all';
   fsOpener = opener || null;
   const fs = $('fs');
   fs.hidden = false;
@@ -604,6 +712,8 @@ function openFullscreen(mode, opener) {
 function closeFullscreen({ fromHistory = false } = {}) {
   if (!fsOpen) return;
   fsOpen = false;
+  fsPointers.clear();
+  fsPinch = null;
   fsResize?.unobserve($('fs-chart'));
   $('fs').hidden = true;
   document.body.classList.remove('fs-open');
@@ -629,63 +739,133 @@ function renderOutlookNote(items, tz) {
 }
 
 /* ------------------------------------------------------------------ */
-/* History: past days' peaks and lows                                  */
+/* History: every day's peak and low, kept on the phone                */
 /* ------------------------------------------------------------------ */
-const HISTORY_KEEP_DAYS = 120;
+// The newest 60 days keep every detail (each factor at the peak, each hour's top factors).
+// Older days keep a compact record (peak, low, hours per band, top 3 factors, hourly scores),
+// about 0.4 KB a day, so years of days fit on the phone.
+const HISTORY_FULL_DAYS = 60;
+let historyAll = [];          // every saved day, oldest → newest, as chart items
+let historyMergedFor = null;  // the report historyAll was built from
 let historyApi = null;
-let historyDays = [];
+let historyDays = [];         // the card's last 30 days
 let historyOpen = null;
 
-/** Merge freshly rebuilt days into the ones saved on this phone, so history grows past the 30-day window. */
+const historyKey = (lat, lon) => `wi-history-v1:${lat.toFixed(1)},${lon.toFixed(1)}`;
+const backfillKey = (lat, lon) => `wi-history-backfill:${lat.toFixed(1)},${lon.toFixed(1)}`;
+const round1 = (x) => Math.round(x * 10) / 10;
+
+function readSavedHistory(lat, lon) {
+  try { return JSON.parse(localStorage.getItem(historyKey(lat, lon)) || '{}'); } catch { return {}; }
+}
+
+function localDayKey(t) {
+  const d = new Date(t);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+
+/**
+ * How many past days the next refresh should fetch: 92 (the most the free
+ * service offers) when the saved history has a gap in that window, else 3.
+ * A backfill isn't retried within 12 hours, in case some day can't be filled.
+ */
+function pastDaysNeeded(lat, lon) {
+  const saved = readSavedHistory(lat, lon);
+  let gap = false;
+  for (let i = 1; i <= 90 && !gap; i++) if (!saved[localDayKey(Date.now() - i * 86400e3)]) gap = true;
+  if (!gap) return 3;
+  const last = Number(localStorage.getItem(backfillKey(lat, lon)) || 0);
+  return Date.now() - last < 12 * HOUR ? 3 : 92;
+}
+function markBackfill(lat, lon) {
+  try { localStorage.setItem(backfillKey(lat, lon), String(Date.now())); } catch { /* ignore */ }
+}
+
+function slimDay(d) {
+  if (d.slim) return d;
+  const top = (d.peak.factors || []).filter((f) => !f.missing && f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
+    .map((f) => [f.key, round1(f.points)]);
+  return {
+    day: d.day, hours: d.hours, counts: d.counts, slim: true,
+    peak: { t: d.peak.t, score: round1(d.peak.score), band: d.peak.band, top },
+    low: { t: d.low.t, score: round1(d.low.score), band: d.low.band },
+    hourlyS: d.hourly?.length ? { t0: d.hourly[0].t, s: d.hourly.map((x) => x.s) } : d.hourlyS,
+  };
+}
+
+/** Merge freshly rebuilt days into the ones saved on this phone. Nothing is ever dropped. */
 function mergeHistory(r) {
-  const key = `wi-history-v1:${r.location.lat.toFixed(1)},${r.location.lon.toFixed(1)}`;
-  let saved = {};
-  try { saved = JSON.parse(localStorage.getItem(key) || '{}'); } catch { /* corrupt: start over */ }
+  const key = historyKey(r.location.lat, r.location.lon);
+  const saved = readSavedHistory(r.location.lat, r.location.lon);
   for (const d of r.history || []) saved[d.day] = d;
-  const keep = Object.keys(saved).sort().slice(-HISTORY_KEEP_DAYS);
-  const merged = Object.fromEntries(keep.map((k) => [k, saved[k]]));
-  try { localStorage.setItem(key, JSON.stringify(merged)); } catch { /* full: show without saving */ }
-  return keep.map((k) => merged[k]);
+  const days = Object.keys(saved).sort();
+  for (const k of days.slice(0, Math.max(0, days.length - HISTORY_FULL_DAYS))) saved[k] = slimDay(saved[k]);
+  try {
+    localStorage.setItem(key, JSON.stringify(saved));
+  } catch {
+    // Storage full: keep full detail for only the last 14 days and try again.
+    for (const k of days.slice(0, -14)) saved[k] = slimDay(saved[k]);
+    try { localStorage.setItem(key, JSON.stringify(saved)); } catch { /* still full: show without saving */ }
+  }
+  return days.map((k) => saved[k]);
+}
+
+/** A saved day → an item for the range charts. */
+function historyItem(e, tz) {
+  const band = BANDS.find((b) => b.key === e.peak.band) || BANDS[0];
+  const at = (d, opts) => timeFmt(Date.parse(`${d}T12:00:00Z`), 'UTC', opts);
+  const top = e.peak.factors
+    ? e.peak.factors.filter((f) => !f.missing && f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
+    : (e.peak.top || []).map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts }));
+  return {
+    entry: e, day: e.day, label: at(e.day, { month: 'short', day: 'numeric' }), monthLabel: at(e.day, { month: 'short' }),
+    longLabel: at(e.day, { weekday: 'short', month: 'short', day: 'numeric' }),
+    peak: e.peak.score, low: e.low.score, bandKey: band.key, bandLabel: band.label,
+    peakAt: timeFmt(e.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(e.low.t, tz, { hour: 'numeric' }), top,
+  };
+}
+
+/** A saved day's hours → items for the hourly chart (full days have top factors; compact days only scores). */
+function hourlyItems(d, tz) {
+  const e = d.entry;
+  const hrs = e.hourly?.length
+    ? e.hourly.map((x) => ({ t: x.t, s: x.s, b: x.b, top: x.top || [] }))
+    : (e.hourlyS?.s || []).map((v, i) => ({ t: e.hourlyS.t0 + i * HOUR, s: v, b: bandFor(v).key, top: [] }));
+  return hrs.map((x) => {
+    const band = BANDS.find((b) => b.key === x.b) || BANDS[0];
+    return {
+      t: x.t, day: e.day, dayLabel: d.label, isNow: false, score: x.s, bandKey: band.key, bandLabel: band.label, floor: null,
+      longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }),
+      hourLabel: timeFmt(x.t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase()),
+      top: x.top.map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts })),
+    };
+  });
 }
 
 function renderHistory(r) {
   const tz = r.location.timeZone;
-  const all = mergeHistory(r);
+  if (historyMergedFor !== r) { historyAll = mergeHistory(r).map((e) => historyItem(e, tz)); historyMergedFor = r; }
   const card = $('history');
-  if (!all.length) { card.hidden = true; return; }
+  if (!historyAll.length) { card.hidden = true; return; }
   card.hidden = false;
-  const fmtDay = (d, opts) => timeFmt(Date.parse(`${d}T12:00:00Z`), 'UTC', opts);
-  const shown30 = all.slice(-30);
-  historyDays = shown30.map((d) => {
-    const band = BANDS.find((b) => b.key === d.peak.band) || BANDS[0];
-    return {
-      entry: d, label: fmtDay(d.day, { month: 'short', day: 'numeric' }), showLabel: false,
-      longLabel: fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' }),
-      peak: d.peak.score, low: d.low.score, bandKey: band.key, bandLabel: band.label,
-      peakAt: timeFmt(d.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(d.low.t, tz, { hour: 'numeric' }),
-      top: (d.peak.factors || []).filter((f) => !f.missing && f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3),
-    };
-  });
-  // label every 7th day counting back from the most recent
-  historyDays.forEach((d, i) => { d.showLabel = (historyDays.length - 1 - i) % 7 === 0; });
+  historyDays = historyAll.slice(-30);
   const worst = historyDays.reduce((a, b) => (b.peak > a.peak ? b : a), historyDays[0]);
   $('history-title').textContent = `Past ${historyDays.length} days`;
-  $('history-sub').textContent = `Worst ${shown(worst.peak)} (${worst.bandLabel}) ${worst.longLabel}`;
+  $('history-sub').textContent = `Worst ${shown(worst.peak)} (${worst.bandLabel}) ${worst.longLabel} · ${historyAll.length} days saved`;
   historyApi = renderRangeChart($('history-chart'), $('history-tip'), historyDays, {
-    onSelect: (i) => { historyOpen = historyDays[i].entry.day; renderHistoryDetail(historyDays[i], tz); },
+    onSelect: (i) => { historyOpen = historyDays[i].day; renderHistoryDetail(historyDays[i], tz); },
   });
   if (fsOpen && fsMode === 'history') renderFullscreen();
-  const openIdx = historyDays.findIndex((d) => d.entry.day === historyOpen);
+  const openIdx = historyDays.findIndex((d) => d.day === historyOpen);
   if (openIdx >= 0) { historyApi.select(openIdx); renderHistoryDetail(historyDays[openIdx], tz); }
   else $('history-detail').hidden = true;
 
   const tb = $('history-table').querySelector('tbody');
   tb.textContent = '';
-  for (const d of [...all].reverse()) {
-    const band = BANDS.find((b) => b.key === d.peak.band) || BANDS[0];
-    tb.append(h('tr', {}, h('td', {}, fmtDay(d.day, { weekday: 'short', month: 'short', day: 'numeric' })),
-      h('td', {}, `${fmt(d.peak.score, 1)} ${band.label}, ${timeFmt(d.peak.t, tz, { hour: 'numeric' })}`),
-      h('td', {}, `${fmt(d.low.score, 1)}, ${timeFmt(d.low.t, tz, { hour: 'numeric' })}`)));
+  for (const d of [...historyAll].reverse()) {
+    tb.append(h('tr', {}, h('td', {}, d.longLabel),
+      h('td', {}, `${fmt(d.peak, 1)} ${d.bandLabel}, ${d.peakAt}`),
+      h('td', {}, `${fmt(d.low, 1)}, ${d.lowAt}`)));
   }
 }
 
@@ -707,8 +887,42 @@ function renderHistoryDetail(d, tz) {
     close));
   const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
   if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
-  appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
+  if (e.peak.factors) {
+    appendBreakdown(panel, { factors: e.peak.factors, raw: e.peak.raw ?? e.peak.score, floor: null, heading: `Why ${shown(e.peak.score)} at ${d.peakAt}` });
+  } else {
+    panel.append(h('h3', {}, `Biggest factors at ${d.peakAt}`));
+    panel.append(h('ul', { class: 'rows' }, d.top.map((f) => h('li', { class: 'row' },
+      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1)))))));
+    panel.append(h('p', { class: 'note' }, `Days older than the newest ${HISTORY_FULL_DAYS} keep only their top factors, to leave room for years of history.`));
+  }
   panel.hidden = false;
+}
+
+/** Every saved day as a spreadsheet file (shared on phones, downloaded on computers). */
+async function exportHistoryCsv() {
+  const r = state.report;
+  if (!r || !historyAll.length) return;
+  const tz = r.location.timeZone;
+  const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
+  const timeOf = (t) => timeFmt(t, tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const rows = [['date', 'peak', 'peak_band', 'peak_time', 'low', 'low_band', 'low_time',
+    ...BANDS.map((b) => `hours_${b.key}`), 'top_factors_at_peak'].join(',')];
+  for (const d of historyAll) {
+    const e = d.entry;
+    const lowBand = BANDS.find((b) => b.key === e.low.band)?.label || '';
+    rows.push([e.day, fmt(e.peak.score, 1), d.bandLabel, timeOf(e.peak.t), fmt(e.low.score, 1), lowBand, timeOf(e.low.t),
+      ...BANDS.map((b) => e.counts?.[b.key] || 0),
+      q(d.top.map((f) => `${f.label} ${fmt(f.points, 1)}`).join('; '))].join(','));
+  }
+  const name = `weather-intensity-history-${historyAll[0].day}-to-${historyAll[historyAll.length - 1].day}.csv`;
+  const file = new File([rows.join('\n') + '\n'], name, { type: 'text/csv' });
+  if (navigator.canShare?.({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: 'Weather Intensity history' }); return; } catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = h('a', { href: URL.createObjectURL(file), download: name });
+  document.body.append(a);
+  a.click();
+  setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
 }
 
 function renderData(r) {
@@ -811,6 +1025,8 @@ function initVersion() {
 function wireFullscreen() {
   $('outlook-expand').addEventListener('click', (e) => openFullscreen('outlook', e.currentTarget));
   $('history-expand').addEventListener('click', (e) => openFullscreen('history', e.currentTarget));
+  $('history-export').addEventListener('click', exportHistoryCsv);
+  wirePinch();
   $('fs-close').addEventListener('click', () => closeFullscreen());
   window.addEventListener('popstate', () => closeFullscreen({ fromHistory: true })); // phone back button
   document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && fsOpen) closeFullscreen(); });
@@ -821,6 +1037,8 @@ function wireFullscreen() {
 
 function init() {
   initVersion();
+  // Ask the browser to keep this app's saved data (history) instead of clearing it when space runs low.
+  navigator.storage?.persist?.().catch(() => {});
   renderLegend();
   wireFullscreen();
   wireToggle('impact-toggle', 'impact-detail');
