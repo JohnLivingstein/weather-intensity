@@ -142,7 +142,20 @@ Impact shown = max( Σ w_i · s_i ,  highest floor in effect )
 
 - A floor only raises the score. If the weather already scores 120, a Warning leaves it at 120.
 - An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 7-day chart from the hour it begins.
-- Statements (e.g. Special Weather Statement) and alerts that are not about the weather (e.g. Child Abduction Emergency) have no floor.
+- Statements (e.g. Special Weather Statement) have no floor.
+- **Only alerts about the weather you're in count.** Alerts that have no bearing on how intense the weather is set no floor; the app still shows them, marked "doesn't affect the score", with the reason:
+
+  | Doesn't count | Why |
+  |---|---|
+  | Frost Advisory, Freeze Watch/Warning, Hard Freeze | About protecting crops and plants |
+  | Red Flag Warning, Fire Weather Watch | About wildfire danger |
+  | Air Stagnation Advisory | About pollution build-up (air quality is scored separately) |
+  | Flood Warning/Advisory (river and areal), Hydrologic statements | About water levels, often after the rain has stopped |
+  | Coastal/Lakeshore Flood, Beach Hazards, Rip Current, High Surf, Low Water, Tsunami | About the shore and water |
+  | Small Craft, Gale, Storm (marine), Hazardous Seas, Special Marine, Freezing Spray, Hurricane Force Wind | For boats on open water |
+  | Child Abduction, Civil Danger, Evacuation, Avalanche, Earthquake, tests and others | Not about the weather |
+
+  Everything else counts: thunderstorms and tornadoes, **flash floods** and **Flood Watches** (heavy rain), wind, snow, ice and blizzards, cold and heat, fog, smoke and dust, tropical storms and hurricanes.
 - When a floor is what sets the number, the app says so and still shows the weather-only score.
 
 ### 2.6 Combination bonuses: hazards that are worse together

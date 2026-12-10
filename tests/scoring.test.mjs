@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   computeImpact, computeAnomaly, IMPACT_FACTORS, ANOMALY_FACTORS, ALERT_FLOORS,
-  linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor, COMBINATIONS,
+  linearScale, bandFor, bandRange, BANDS, feelsLikeF, windChillF, heatIndexF, alertFloor, alertExclusion, COMBINATIONS,
 } from '../js/scoring.js';
 import { SCENARIOS } from './scenarios.mjs';
 
@@ -242,4 +242,29 @@ test('combination bonuses: a missing input skips the bonus without flagging extr
   const r = computeImpact({ ...SCENARIOS.blizzard.conditions, gustMph: null, windMph: null });
   assert.ok(combo(r, 'blowingSnow').missing);
   assert.deepEqual(r.missing.sort(), ['gust', 'wind']);
+});
+
+test('only alerts about the weather you are in set a floor', () => {
+  const floor = (event, severity = 'Moderate') => alertFloor({ event, severity }).floor;
+  // count: storms, flash floods, wind, winter, cold/heat, fog/smoke/dust, tropical
+  for (const [event, expected] of [
+    ['Tornado Warning', 75], ['Severe Thunderstorm Watch', 55], ['Flash Flood Warning', 75], ['Flood Watch', 55],
+    ['High Wind Warning', 75], ['Wind Advisory', 40], ['Winter Storm Warning', 75], ['Blizzard Warning', 75],
+    ['Ice Storm Warning', 75], ['Winter Weather Advisory', 40], ['Lake Effect Snow Warning', 75], ['Snow Squall Warning', 75],
+    ['Freezing Rain Advisory', 40], ['Freezing Fog Advisory', 40], ['Cold Weather Advisory', 40], ['Extreme Cold Warning', 75],
+    ['Heat Advisory', 40], ['Extreme Heat Warning', 75], ['Dense Fog Advisory', 40], ['Dense Smoke Advisory', 40],
+    ['Dust Storm Warning', 75], ['Tropical Storm Warning', 75], ['Hurricane Warning', 75],
+  ]) assert.equal(floor(event), expected, event);
+  // don't count: crops, fire danger, water levels, shore, boats, stagnation
+  for (const event of [
+    'Frost Advisory', 'Freeze Warning', 'Freeze Watch', 'Hard Freeze Warning', 'Red Flag Warning', 'Fire Weather Watch',
+    'Air Stagnation Advisory', 'Flood Warning', 'Flood Advisory', 'Coastal Flood Warning', 'Lakeshore Flood Advisory',
+    'Rip Current Statement', 'Beach Hazards Statement', 'High Surf Advisory', 'Small Craft Advisory', 'Gale Warning',
+    'Storm Warning', 'Hazardous Seas Warning', 'Special Marine Warning', 'Heavy Freezing Spray Warning',
+    'Hurricane Force Wind Warning', 'Tsunami Warning', 'Low Water Advisory',
+  ]) {
+    assert.equal(floor(event, 'Extreme'), 0, event);
+    assert.ok(alertExclusion({ event }), `${event} has a reason`);
+  }
+  assert.equal(alertExclusion({ event: 'Tornado Warning' }), null);
 });

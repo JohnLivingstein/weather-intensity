@@ -317,10 +317,37 @@ const NON_WEATHER_EVENTS = [
 ];
 
 /** Floor level for one alert: { level, floor } (floor 0 for statements and non-weather alerts). */
+/**
+ * Alerts that don't describe how intense the weather is where you are. They
+ * are still shown, but set no floor. Each rule: [test on the lower-case event
+ * name, why it doesn't count]. Everything about weather in the air around you
+ * counts: thunderstorms and tornadoes, flash floods, wind, snow, ice and
+ * blizzards, cold and heat, fog, smoke and dust, tropical storms.
+ */
+const NOT_INTENSITY = [
+  [(e) => /\bfrost\b|\bfreeze\b/.test(e), 'about protecting crops and plants'],
+  [(e) => e.includes('red flag') || e.includes('fire weather'), 'about wildfire danger'],
+  [(e) => e.includes('air stagnation'), 'about pollution build-up (air quality is scored separately)'],
+  [(e) => e.includes('flood') && !e.includes('flash flood') && !e.includes('flood watch'), 'about river and water levels, not the weather itself'],
+  [(e) => e.includes('hydrologic'), 'about river and water levels, not the weather itself'],
+  [(e) => /coastal|lakeshore|beach|rip current|high surf|tsunami|low water/.test(e), 'about the shore and water'],
+  [(e) => /marine|small craft|gale|hazardous seas|freezing spray|brisk wind|hurricane force wind/.test(e)
+    || e === 'storm warning' || e === 'storm watch', 'for boats on open water'],
+  [(e) => e.includes('ashfall'), 'about volcanic ash, not weather'],
+];
+
+/** Why an alert doesn't count toward the score (null if it does). */
+export function alertExclusion(alert) {
+  const e = String(alert.event || '').toLowerCase().trim();
+  if (NON_WEATHER_EVENTS.some((w) => e.includes(w))) return 'not about the weather';
+  const rule = NOT_INTENSITY.find(([test]) => test(e));
+  return rule ? rule[1] : null;
+}
+
 export function alertFloor(alert) {
   const event = String(alert.event || '');
   const e = event.toLowerCase();
-  if (NON_WEATHER_EVENTS.some((w) => e.includes(w))) return { level: 'none', floor: 0 };
+  if (alertExclusion(alert)) return { level: 'none', floor: 0 };
   const threat = String(alert.damageThreat || '').toUpperCase();
   if (alert.severity === 'Extreme' || e.includes('emergency') || threat === 'CATASTROPHIC') {
     return { level: 'extreme', floor: ALERT_FLOORS.extreme };

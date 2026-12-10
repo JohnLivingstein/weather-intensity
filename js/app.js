@@ -1,7 +1,7 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport, scoreDays } from './report.js';
-import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS } from './scoring.js';
+import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
 
@@ -342,9 +342,12 @@ function renderAlerts(r) {
   for (const a of list) {
     const level = /warning/i.test(a.event) ? 'severe' : /watch/i.test(a.event) ? 'rough' : /advisory/i.test(a.event) ? 'noticeable' : 'calm';
     const span = `${a.onset ? timeFmt(a.onset, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'now'} – ${a.ends ? timeFmt(a.ends, tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : 'until further notice'}`;
-    box.append(h('div', { class: `alert band-${a.severity === 'Extreme' ? 'extreme' : level}` },
+    const why = alertExclusion(a);
+    const floor = alertFloor(a).floor;
+    box.append(h('div', { class: `alert band-${a.severity === 'Extreme' ? 'extreme' : level}${why ? ' alert-ignored' : ''}` },
       h('div', { class: 'alert-event' }, a.event, a.activeNow ? ' · in effect' : ' · later'),
-      h('div', { class: 'alert-time' }, span)));
+      h('div', { class: 'alert-time' }, span),
+      h('div', { class: 'alert-effect' }, why ? `Doesn't affect the score: it's ${why}.` : floor ? `While in effect, the score is at least ${floor}.` : 'Information only (no minimum score).')));
   }
 }
 
@@ -803,7 +806,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 2; // 2: past hours use station measurements and past NWS alerts
+const HISTORY_REV = 3; // 2: station measurements + past NWS alerts; 3: only weather-intensity alerts set floors
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -949,7 +952,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
   if (e.alerts?.length) {
     const span = (a) => `${timeFmt(Date.parse(a.onset), tz, { hour: 'numeric', minute: '2-digit' })}–${timeFmt(Date.parse(a.ends), tz, { hour: 'numeric', minute: '2-digit' })}`;
     panel.append(h('p', { class: 'day-alerts' }, h('strong', {}, 'NWS alerts that day: '),
-      e.alerts.map((a) => `${a.event} ${span(a)}`).join(' · ')));
+      e.alerts.map((a) => `${a.event} ${span(a)}${alertExclusion(a) ? ' (doesn\'t affect the score)' : ''}`).join(' · ')));
   }
   if (e.peak.floor) panel.append(h('p', { class: 'day-alerts' }, `The peak was raised to ${e.peak.floor.floor} by the ${e.peak.floor.event} (weather alone: ${fmt(e.peak.raw, 1)}).`));
   if (note) panel.append(h('p', { class: 'lookup-note' }, note));
@@ -978,7 +981,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v3:${lat.toFixed(1)},${lon.toFixed(1)}`; // v3: station measurements + past alerts
+const lookupKey = (lat, lon) => `wi-lookup-v4:${lat.toFixed(1)},${lon.toFixed(1)}`; // v4: only weather-intensity alerts set floors
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
