@@ -138,26 +138,42 @@ function render(r, { live, error } = {}) {
   renderData(r);
 }
 
+/** Round a scale length up to a tidy number. */
+function niceSpan(x) {
+  const step = x <= 200 ? 10 : x <= 500 ? 50 : x <= 2000 ? 100 : 1000;
+  return Math.ceil(x / step) * step;
+}
+
+/**
+ * Open-ended linear bar: a straight 0→N scale with no end point. The visible
+ * stretch always runs past the score (and past 100) and fades out with
+ * "no limit →", so the bar reads as one that keeps growing, not a gauge with
+ * a maximum. Bar length is exactly proportional to the score.
+ */
 function meter(host, score, bandKey) {
   host.textContent = '';
   host.className = `${host.className.replace(/\bband-\S+/g, '').trim()} band-${bandKey}`;
-  const max = score <= 100 ? 100 : Math.ceil((score * 1.12) / 10) * 10;
-  const track = h('span', { class: 'track' }, h('span', { class: 'fill', style: `width:${Math.max(0.8, (score / max) * 100)}%` }));
-  host.append(track);
-  for (const v of [20, 40, 70, 100]) {
-    const pct = (v / max) * 100;
-    host.append(h('span', { class: 'tick', style: `left:calc(${pct}% - 1px)` }));
-  }
-  const labels = [0, 20, 40, 70, 100];
-  if (max > 100) labels.push(max);
+  const s = Math.max(0, score);
+  const span = niceSpan(Math.max(100, s) * 1.3);  // score and 100 both land in the first ~77%
+  const pct = (v) => (v / span) * 100;
+  const LABEL_LIMIT = 79;                          // keep tick labels clear of "no limit →"
+  host.setAttribute('data-span', String(span));
+  host.append(h('span', { class: 'track' }, h('span', { class: 'fill', style: `width:${Math.max(0.8, pct(s))}%` })));
+
+  // Ticks: band edges, then evenly spaced past 100 (as far as the solid part reaches).
+  const ticks = span <= 500 ? [20, 40, 70, 100] : [100]; // band edges only while they're far enough apart to see
+  const step = span <= 200 ? 50 : span <= 500 ? 100 : span <= 2000 ? 500 : 1000;
+  for (let v = Math.ceil(101 / step) * step; pct(v) <= LABEL_LIMIT; v += step) ticks.push(v);
+  for (const v of ticks) host.append(h('span', { class: 'tick', style: `left:calc(${pct(v)}% - 1px)` }));
+
   let last = -Infinity;
-  for (const v of labels) {
-    const pct = (v / max) * 100;
-    if (pct - last < 7 && v !== max) continue;
-    const cls = v === 0 ? 'tick-label start' : v === max && max > 100 ? 'tick-label end' : 'tick-label';
-    host.append(h('span', { class: cls, style: `left:${pct}%` }, String(v)));
-    last = pct;
+  for (const v of [0, ...ticks]) {
+    const p = pct(v);
+    if (p > LABEL_LIMIT || p - last < 8) continue;
+    host.append(h('span', { class: v === 0 ? 'tick-label start' : 'tick-label', style: `left:${p}%` }, String(v)));
+    last = p;
   }
+  host.append(h('span', { class: 'tick-label end more', style: 'left:100%' }, 'no limit →'));
 }
 
 function setBand(elId, band, label) {
