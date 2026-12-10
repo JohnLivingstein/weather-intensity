@@ -373,6 +373,7 @@ All sources are free and need no API keys.
 | UV index, US AQI | Open-Meteo Air Quality API | |
 | Visibility forecast, pressure trend for the outlook, backup for everything | Open-Meteo Forecast API | Added because the NWS grid for this area has no visibility or pressure fields |
 | 30-year normals | Open-Meteo Archive API (ERA5) | Cached on the phone; downloaded about once a month per place |
+| Past station measurements, past NWS alerts | Iowa Environmental Mesonet (IEM), Iowa State University | Used for history and looked-up days |
 
 **Which source wins, for right now:**
 
@@ -431,8 +432,12 @@ Where the runs agree, the forecast is solid; where they scatter, it isn't. All f
 
 The app rebuilds past days hour by hour and scores every hour with the same formula, so a day is recorded even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
 
-- **Sources:** the Open-Meteo forecast service's record of past weather, which comes from its models' first hours rather than station measurements, plus past air quality and UV.
-- **Thunder** counts only where the model recorded a thunderstorm (yes/no). **Past alerts** aren't available, so history has no alert floors.
+- **Sources, in order of trust:**
+  1. **What the nearest weather station measured**, for every hour it has: temperature, humidity, wind, gusts, visibility, rain-gauge amount, reported precipitation type and intensity, thunder, pressure and clouds. These come from the Iowa Environmental Mesonet (IEM) archive of airport reports.
+  2. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past air quality and UV.
+- **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
+- **Past NWS alerts set the same floors as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM, so its peak is 75 (Severe); the weather alone scored 39.2.
+- **Limits:** some small automated stations (AWOS, like Caro) can't detect thunder, and a station can miss a storm a few miles away. That's another reason the alert floors matter.
 - **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.
 - **Kept indefinitely on the phone:**
   - The newest 60 days keep every detail.
@@ -440,7 +445,9 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Looking up any day:** the date picker on the history card covers any date from January 1, 1940 to a week from today.
   - **Today and the next 7 days** open that day's forecast panel.
   - **Days saved on the phone** show their saved record.
-  - **Any other past date** is rebuilt hour by hour from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today) and scored with the same formula. The archive has no visibility, and air quality and UV exist only from about 2022, so those count as 0 and are marked missing. Example: the Great Blizzard of January 26, 1978 at the default location scores **142 (Extreme)**. Looked-up days are cached on the phone, but they aren't added to the daily history.
+  - **Any other past date** is rebuilt hour by hour the same way history is: the nearest station's measurements where it has them, plus past NWS alerts as floors. The rest comes from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today). The archive has no visibility, and air quality and UV exist only from about 2022; anything missing counts as 0 and is marked.
+  - Examples at the default location: **June 10, 2026** (tornado warning) scores **75 (Severe)**. The Great Blizzard of **January 26, 1978** scores **142 (Extreme)** from the archive alone, because the station's records don't go back that far.
+  - Looked-up days are cached on the phone, but they aren't added to the daily history.
 - **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
 **Precipitation rate:**

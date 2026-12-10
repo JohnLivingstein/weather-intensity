@@ -8,7 +8,17 @@ A phone app (installable web app, no app store) that shows **one number for how 
 - **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
 - **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100–150 Extreme · 150–200 Violent · 200–300 Destructive · 300–500 Catastrophic · 500+ Apocalyptic.
 
-Tap either score for a factor-by-factor breakdown. The 7-day chart shows the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart to read any hour, or tap a day to see why it scored what it did: its worst hour factor by factor, and how many hours it spends in each band. Each future day shows **± how uncertain** its score is (from 161 forecast runs of five models: GFS, ECMWF, ICON, GEM, UKMO, each model counted equally), and its panel shows what each model says, and a shaded band on the chart shows the likely range hour by hour. **Past 30 days** shows each day's low and peak; tap one to see why it peaked. Every day's peak and low is **saved on your phone and kept** (it backfills the last 92 days the first time), and **Export all days (CSV)** gives you a spreadsheet copy. **Look up a day** with the date picker: any date from 1940 to a week ahead. Past dates the phone hasn't saved are rebuilt from the ERA5 weather archive. Tap ⤢ on the 7-day chart or the past-days chart to open it **full screen**; **pinch to zoom** in or out and pan with two fingers (history can zoom out to every saved day, and each past day opens into its 24 hours): just the chart, a row of days to zoom into (each day as 24 hourly bars), a readout for the hour you're touching, and the band key. Turn the phone sideways for a wider chart; × or your phone's back button closes it. Its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
+What you can do:
+
+- **Tap either score** for a factor-by-factor breakdown.
+- **7-day chart:** the Impact Score for every hour of the coming week, with each day's peak in a tile underneath. Drag along the chart to read any hour. Its axis grows when any hour goes above 100.
+- **Tap a day** to see why it scored what it did: its worst hour factor by factor, how many hours it spends in each band, and what each forecast model says.
+- **± ranges:** each future day shows how uncertain its score is, from 161 forecast runs of five models (GFS, ECMWF, ICON, GEM, UKMO), each model counted equally. A shaded band on the chart shows the likely range hour by hour.
+- **Past days:** the history card shows each of the last 30 days' low and peak; tap one to see why it peaked. Every day is **saved on your phone and kept**; the first open backfills the last 92 days. Past days use what the nearest weather station measured plus past NWS alerts, so a day with a Tornado Warning scores at least 75, with a weather model filling gaps.
+- **Export all days (CSV)** gives you a spreadsheet copy of the saved history.
+- **Look up a day** with the date picker: any date from 1940 to a week ahead.
+- **Full screen:** tap ⤢ on either chart. It shows just the chart, a row of days to zoom into (each day as 24 hourly bars), a readout for the hour you're touching, and the band key. **Pinch to zoom** in or out and pan with two fingers; history can zoom out to every saved day. Turn the phone sideways for a wider chart; × or your phone's back button closes it.
+- **Refresh:** pull down or tap ↻. Offline, the app shows the last result with its time.
 
 All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
 
@@ -34,7 +44,7 @@ Without location permission the app uses the fallback point 43.6282, −83.5572 
 
 ## Data sources (all free, no keys)
 
-National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone) · Open-Meteo Ensembles (GFS, ECMWF, ICON, GEM, UKMO; 161 runs for the ± ranges) · Open-Meteo past days (history).
+National Weather Service (`api.weather.gov`: points, gridpoint raw forecast, station observations, active alerts) · Open-Meteo Air Quality (UV, US AQI) · Open-Meteo Forecast (visibility, pressure trend, backup) · Open-Meteo Archive / ERA5 (30-year hourly normals, cached on the phone) · Open-Meteo Ensembles (GFS, ECMWF, ICON, GEM, UKMO; 161 runs for the ± ranges) · Open-Meteo past days (history) · Iowa Environmental Mesonet (past station measurements and past NWS alerts, for history and looked-up days).
 
 ## Development
 
