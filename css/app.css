@@ -58,6 +58,7 @@
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }
 body {
+  touch-action: manipulation; /* no double-tap zoom (two quick taps on a button would zoom the page) */
   margin: 0;
   background: var(--bg);
   color: var(--text);
@@ -165,7 +166,50 @@ button { font: inherit; color: inherit; }
 }
 .chart .stripe-bg { fill: var(--band-apocalyptic); }
 .chart .stripe-fg { fill: var(--hazard); }
-.chart .bar.band-apocalyptic { fill: url(#wi-hazard); }
+.chart .bar.band-apocalyptic, .chart .col.band-apocalyptic { fill: url(#wi-hazard); }
+.chart .col { fill: var(--band); }
+.chart .day-sep { stroke: var(--text-3); stroke-width: 1; opacity: 0.6; shape-rendering: crispEdges; }
+.chart .crosshair { stroke: var(--text); stroke-width: 1.5; }
+.chart .cross-dot { fill: var(--band, var(--text)); stroke: var(--surface); stroke-width: 2; }
+.chart svg:focus { outline: none; }
+.chart svg:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 4px; }
+
+/* Forecast uncertainty band on the 7-day chart */
+.chart .range-band { fill: var(--text); opacity: 0.16; }
+.chart .range-top { fill: none; stroke: var(--text-2); stroke-width: 1; opacity: 0.8; }
+.day-pm { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; line-height: 1; }
+.day-range { margin: 4px 0; font-size: 14px; color: var(--text-2); }
+.day-range strong { color: var(--text); }
+.day-models { margin: 4px 0; font-size: 14px; color: var(--text-2); }
+.day-models strong { color: var(--text); }
+
+/* History: floating low→peak bars */
+.chart-sm { height: 180px; }
+.chart .hbar { fill: var(--band); }
+.chart .hbar.band-apocalyptic { fill: url(#wi-hazard-h); }
+.chart .hbar.active { stroke: var(--text); stroke-width: 2px; }
+
+/* Daily peak tiles under the 7-day chart */
+.days { display: grid; grid-template-columns: repeat(auto-fit, minmax(34px, 1fr)); gap: 4px; margin-top: 10px; }
+.day {
+  display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 7px;
+  background: var(--surface-2); border: 1px solid var(--hair); border-radius: 10px; cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+.day .swatch { width: 70%; height: 5px; border-radius: 3px; }
+.day-name { font-size: 12px; color: var(--text-2); font-weight: 600; }
+.day-peak { font-size: 18px; font-weight: 800; line-height: 1.1; font-variant-numeric: tabular-nums; }
+.day:focus-visible { outline: 2px solid var(--text); outline-offset: 2px; }
+.day[aria-expanded="true"] { border: 2px solid var(--text); background: var(--surface); }
+
+/* "Why" panel for a tapped day */
+.day-detail { margin-top: 10px; padding: 12px; border: 2px solid var(--text); border-radius: 14px; background: var(--surface); }
+.day-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; }
+.day-title { font-size: 20px; font-weight: 800; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.day-title .band-label { font-size: 20px; gap: 6px; }
+.day-title .swatch { width: 14px; height: 14px; }
+.day-close { flex: none; width: 40px; height: 40px; border-radius: 50%; border: 1px solid var(--hair); background: var(--surface-2); font-size: 24px; line-height: 1; cursor: pointer; }
+.day-split { margin: 8px 0 4px; font-size: 14px; color: var(--text-2); }
 
 /* ---------- Breakdown ---------- */
 .detail { margin-top: 6px; border-top: 1px solid var(--hair); padding-top: 12px; }
@@ -182,6 +226,8 @@ button { font: inherit; color: inherit; }
 .row-bar { height: 6px; border-radius: 3px; background: var(--track); margin-top: 6px; overflow: hidden; }
 .row-bar > span { display: block; height: 100%; border-radius: 3px; background: var(--text); }
 .row.missing .row-name { color: var(--text-3); }
+.combo-head { margin-top: 14px !important; }
+.row.combo .row-bar > span { background: repeating-linear-gradient(135deg, var(--text) 0 5px, var(--text-3) 5px 8px); }
 .row.missing .row-pts { color: var(--bad); font-size: 14px; }
 .zero-list { color: var(--text-3); font-size: 14px; margin-top: 8px; }
 .sum { display: flex; justify-content: space-between; font-weight: 800; padding-top: 10px; border-top: 2px solid var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; }
@@ -302,5 +348,90 @@ details.math[open] > summary .open-hint.grp::before { content: 'Hide'; }
 
 .foot { display: grid; gap: 6px; padding: 8px 4px 0; }
 .foot a { color: var(--text); font-weight: 700; }
+.foot .version { color: var(--text-2); font-size: 14px; font-weight: 600; font-variant-numeric: tabular-nums; }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* ---------- Full-screen 7-day chart ---------- */
+.icon-btn-sm { width: 40px; height: 40px; margin-left: auto; }
+.card-head .outlook-peak { flex-basis: 100%; }
+body.fs-open { overflow: hidden; }
+.fs {
+  position: fixed; inset: 0; z-index: 50; background: var(--bg); color: var(--text);
+  display: flex; flex-direction: column; gap: 10px;
+  padding: calc(env(safe-area-inset-top, 0px) + 10px) calc(env(safe-area-inset-right, 0px) + 14px)
+           calc(env(safe-area-inset-bottom, 0px) + 12px) calc(env(safe-area-inset-left, 0px) + 14px);
+  overscroll-behavior: contain;
+}
+.fs[hidden] { display: none; }
+.fs-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.fs-titles h2 { font-size: 22px; }
+.fs-zoom { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 2px; scrollbar-width: none; flex: none; }
+.fs-zoom::-webkit-scrollbar { display: none; }
+.fs-chip {
+  flex: none; display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 52px; min-height: 48px;
+  padding: 6px 8px; border-radius: 12px; border: 1px solid var(--hair); background: var(--surface-2); cursor: pointer;
+}
+.fs-chip .swatch { width: 70%; height: 4px; border-radius: 2px; }
+.fs-chip.band-none .swatch { background: var(--text-3); }
+.fs-chip-name { font-size: 13px; font-weight: 700; }
+.fs-chip-sub { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.fs-chip[aria-pressed="true"] { border: 2px solid var(--text); background: var(--surface); }
+.fs-chip:disabled { opacity: 0.4; cursor: default; }
+.fs-main { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 10px; }
+.fs-chart { flex: 1 1 auto; min-height: 160px; height: auto; touch-action: none; /* drags read hours; nothing to scroll or zoom here */ }
+.fs-side { flex: none; display: flex; flex-direction: column; gap: 8px; }
+.chart-readout {
+  /* Fixed height: the chart above takes whatever is left, so this must not change from hour to hour. */
+  height: 112px; overflow: hidden; box-sizing: border-box;
+  display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 12px; align-content: start;
+  padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--hair);
+  font-size: 13.5px; color: var(--text-2);
+}
+.chart-readout .ro-hint { grid-column: 1 / -1; align-self: center; font-size: 14px; }
+.chart-readout .ro-factors { padding-top: 6px; }
+.chart-readout .ro-f { display: flex; gap: 6px; }
+.chart-readout .ro-name { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chart-readout .ro-pts { flex: none; color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
+.chart-readout .tip-sub, .chart-readout .ro-main > div:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.chart-readout .tip-val { font-size: 30px; font-weight: 800; color: var(--text); line-height: 1.1; }
+.chart-readout .tip-key { display: inline-block; width: 14px; height: 4px; border-radius: 2px; background: var(--band); vertical-align: middle; margin-right: 6px; }
+.chart-readout .ro-main > div:nth-child(2) { color: var(--text); font-weight: 600; }
+.fs-legend { margin: 0; font-size: 12px; gap: 4px 10px; }
+/* Landscape phones: chart on the left, readout and key on the right */
+@media (orientation: landscape) and (max-height: 560px) {
+  .fs { gap: 6px; }
+  .fs-titles h2 { font-size: 18px; }
+  .fs-main { flex-direction: row; }
+  .fs-side { width: 32%; max-width: 280px; overflow-y: auto; }
+  .fs-chart { min-height: 0; }
+  .fs-side > * { flex: none; }            /* don't squash: the side panel scrolls instead */
+  .chart-readout { height: auto; display: block; overflow: visible; } /* beside the chart, its height can't move the chart */
+  .chart-readout .ro-factors { padding-top: 4px; }
+}
+
+/* History actions */
+.history-actions { margin-top: 10px; }
+.text-btn {
+  min-height: 40px; padding: 0 14px; border-radius: 10px; border: 1px solid var(--hair); background: var(--surface-2);
+  color: var(--text); font-weight: 600; font-size: 14px; cursor: pointer;
+}
+
+/* Look up a day */
+.lookup { margin: 4px 0 12px; }
+.lookup label { display: block; font-size: 14px; font-weight: 700; color: var(--text-2); margin-bottom: 6px; }
+.lookup-row { display: flex; gap: 8px; }
+.lookup input[type="date"] {
+  flex: 1 1 auto; min-width: 0; min-height: 44px; padding: 0 12px; font: inherit; font-size: 16px; /* 16px: no iPhone auto-zoom */
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--hair); border-radius: 10px;
+}
+.lookup .text-btn { flex: none; min-height: 44px; }
+.day-detail { position: relative; }
+.day-detail .day-hours { height: 150px; margin: 6px 0 4px; }
+.lookup-note { font-size: 13px; color: var(--text-3); margin: 6px 0 0; }
+#lookup-result { margin-bottom: 12px; }
+.day-alerts { margin: 4px 0; font-size: 14px; color: var(--text); }
+.day-alerts strong { color: var(--text); }
+.alert-effect { font-size: 13px; color: var(--text-2); }
+.alert.alert-ignored { border-left-style: dashed; }
+.alert.alert-ignored .alert-event { color: var(--text-2); }

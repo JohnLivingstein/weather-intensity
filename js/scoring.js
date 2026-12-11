@@ -66,7 +66,7 @@ export function feelsLikeF(tF, rh, windMph) {
 /* ------------------------------------------------------------------ */
 
 // Multiplier = 0.30 in/hr ÷ (the liquid-equivalent rate at which that type is
-// as dangerous as 0.30 in/hr of heavy rain). See METHODOLOGY.md §3.2.
+// as dangerous as 0.30 in/hr of heavy rain). See METHODOLOGY.md §2.4.
 // Hail's water is scored as rain here; the stones themselves are scored by
 // the Hail factor (size from the NWS warning or a station report).
 export const PRECIP_TYPES = {
@@ -270,6 +270,135 @@ export const IMPACT_FACTORS = [
 ];
 
 /* ------------------------------------------------------------------ */
+/* Combination bonuses ("worse together")                              */
+/* ------------------------------------------------------------------ */
+
+/**
+ * Hazards that make each other worse. Each bonus is
+ *   points = weight × s_A × s_B
+ * using the same 0-at-onset, 1-at-severe scales as the factors. It is 0
+ * unless both hazards are present, has no cap, and with either side held
+ * fixed it is still a straight line in the other (double one excess, double
+ * the bonus). When both rise together it grows faster than a straight line.
+ * The 14 single factors still add to 100 at their severe benchmarks; the
+ * bonuses come on top of that. See METHODOLOGY.md §2.6.
+ */
+export const COMBINATIONS = [
+  {
+    key: 'blowingSnow', label: 'Blowing snow (gusts × snow)', weight: 10, aName: 'gusts', bName: 'snow',
+    why: 'wind lifts falling and fresh snow into whiteouts and drifts',
+    parts: (x) => [x.gust, x.snowRate == null && x.newSnow == null ? null : (x.snowRate ?? 0) + (x.newSnow ?? 0)],
+  },
+  {
+    key: 'iceWind', label: 'Ice + wind (gusts × ice)', weight: 6, aName: 'gusts', bName: 'ice',
+    why: 'ice-loaded trees and power lines break in wind',
+    parts: (x) => [x.gust, x.ice],
+  },
+  {
+    key: 'stormWind', label: 'Storm winds (gusts × thunder)', weight: 6, aName: 'gusts', bName: 'thunder',
+    why: 'thunderstorms bring sudden damaging gusts',
+    parts: (x) => [x.gust, x.thunder],
+  },
+  {
+    key: 'flashFlood', label: 'Flash flooding (heavy rain × thunder)', weight: 4, aName: 'rain', bName: 'thunder',
+    why: 'downpours in thunderstorms flood roads quickly',
+    parts: (x) => [x.rainRate, x.thunder],
+  },
+];
+
+/**
+ * The scaled inputs the bonuses use. Snow and rain rates are measured on their
+ * own (snow at the snow multiplier, rain at 1), so a rain/snow mix counts its
+ * snow for blowing snow and its rain for flooding.
+ */
+function comboInputs(c, byKey) {
+  const s = (k) => (byKey[k] && !byKey[k].missing ? byKey[k].s : null);
+  const rate = c.precipRateIn == null ? null : Math.max(0, c.precipRateIn);
+  const types = c.precipTypes || [];
+  const fallback = rate > 0 && !types.length ? inferPrecipType(c.tempF) : null;
+  const snowing = types.includes('snow') || fallback === 'snow';
+  const raining = types.includes('rain') || fallback === 'rain';
+  return {
+    gust: s('gust'), ice: s('ice'), thunder: s('thunder'), newSnow: s('snow'),
+    snowRate: rate == null ? null : snowing ? (rate * PRECIP_TYPES.snow.multiplier) / PRECIP_REFERENCE_IN_HR : 0,
+    rainRate: rate == null ? null : raining ? rate / PRECIP_REFERENCE_IN_HR : 0,
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Reported storms nearby (NWS Local Storm Reports)                    */
+/* ------------------------------------------------------------------ */
+
+/**
+ * What actually happened, from NWS storm reports (spotters, police, NWS
+ * damage surveys): each report is turned into "units" of severity, linear in
+ * its size, and weighted by how close it was (1 at your location, falling in a
+ * straight line to 0 at 15 miles). points = 20 × Σ over kinds of the strongest
+ * report of that kind in the hour. No cap. See METHODOLOGY.md §2.7.
+ */
+export const STORM_REPORTS = {
+  radiusMi: 15,
+  pointsPerUnit: 20,
+  kinds: {
+    tornado: { label: 'Tornado', units: (r) => 4 + (r.ef ?? 0), describe: (r) => `Tornado${r.ef != null ? ` (EF${r.ef})` : ''}` },
+    hail: { label: 'Hail', units: (r) => r.magnitude ?? 1, describe: (r) => `Hail ${r.magnitude ?? '?'} in` },
+    windGust: { label: 'Wind gust', units: (r) => Math.max(0, ((r.magnitude ?? 58) - 40) / 18), describe: (r) => `Gust ${r.magnitude ?? '?'} mph` },
+    windDamage: { label: 'Wind damage', units: () => 1, describe: () => 'Wind damage' },
+    flashFlood: { label: 'Flash flood', units: () => 1, describe: () => 'Flash flooding' },
+    flood: { label: 'Flooding', units: () => 0.5, describe: () => 'Flooding' },
+    rain: { label: 'Rain total', units: (r) => Math.max(0, (r.magnitude ?? 0) - 1), describe: (r) => `Rain ${r.magnitude} in` },
+    snow: { label: 'Snow total', units: (r) => Math.max(0, ((r.magnitude ?? 0) - 2) / 4), describe: (r) => `Snow ${r.magnitude} in` },
+    ice: { label: 'Ice', units: (r) => (r.magnitude ?? 0) / 0.25, describe: (r) => `Ice ${r.magnitude} in` },
+    other: { label: 'Other severe weather', units: () => 1, describe: (r) => r.typetext },
+  },
+};
+
+/** Report type text (NWS LSR) → kind, or null for reports that don't count here (marine, fog, funnel clouds…). */
+export function stormReportKind(typetext) {
+  const t = String(typetext || '').toUpperCase();
+  if (t.includes('MARINE') || t.includes('WATERSPOUT') || t.includes('WATER SPOUT') || t.includes('FUNNEL')) return null;
+  if (t.includes('TORNADO')) return 'tornado';
+  if (t.includes('HAIL')) return 'hail';
+  if (t.includes('WND GST') || t.includes('WIND GUST')) return 'windGust';
+  if (t.includes('WND DMG') || t.includes('WIND DAMAGE') || t === 'DOWNBURST') return 'windDamage';
+  if (t.includes('FLASH FLOOD')) return 'flashFlood';
+  if (t.includes('FLOOD')) return 'flood';
+  if (t.includes('RAIN') && !t.includes('FREEZING')) return 'rain';
+  if (t.includes('SNOW') || t.includes('BLIZZARD')) return t.includes('BLIZZARD') ? 'other' : 'snow';
+  if (t.includes('ICE') || t.includes('FREEZING RAIN') || t.includes('SLEET')) return 'ice';
+  if (t.includes('LIGHTNING') || t.includes('DUST STORM') || t.includes('TROPICAL') || t.includes('HURRICANE')) return 'other';
+  return null;
+}
+
+/**
+ * The "Reported storms nearby" row for a set of reports (each with kind,
+ * distanceMi and its fields), or null when reports weren't looked up.
+ */
+export function stormReportsRow(reports) {
+  if (!Array.isArray(reports)) return null;
+  const { radiusMi, pointsPerUnit, kinds } = STORM_REPORTS;
+  const best = new Map(); // kind → { contrib, report }
+  for (const r of reports) {
+    const k = kinds[r.kind];
+    if (!k || r.distanceMi == null || r.distanceMi > radiusMi) continue;
+    const closeness = Math.max(0, 1 - r.distanceMi / radiusMi);
+    const contrib = closeness * k.units(r);
+    if (contrib > 0 && (!best.has(r.kind) || contrib > best.get(r.kind).contrib)) best.set(r.kind, { contrib, report: r, closeness });
+  }
+  const parts = [...best.values()].sort((a, b) => b.contrib - a.contrib);
+  const s = parts.reduce((t, p) => t + p.contrib, 0);
+  return {
+    key: 'stormReports', label: 'Reported storms nearby', weight: pointsPerUnit, unit: '', extra: true, missing: false,
+    s, points: pointsPerUnit * s,
+    display: parts.length
+      ? parts.map((p) => `${kinds[p.report.kind].describe(p.report)} ${fmt(p.report.distanceMi, 0)} mi${p.report.dir ? ` ${p.report.dir}` : ''}`).join(' · ')
+      : `None within ${radiusMi} mi`,
+    scaleNote: `${pointsPerUnit} points per unit × closeness (1 at your location → 0 at ${radiusMi} mi)`,
+    reports: parts.map((p) => ({ ...p.report, units: kinds[p.report.kind].units(p.report), closeness: p.closeness })),
+  };
+}
+
+/* ------------------------------------------------------------------ */
 /* NWS alert floors                                                    */
 /* ------------------------------------------------------------------ */
 
@@ -287,11 +416,38 @@ const NON_WEATHER_EVENTS = [
   'volcano', 'avalanche',
 ];
 
+/**
+ * Alerts that don't describe how intense the weather is where you are. They
+ * are still shown, but set no minimum. Each rule: [test on the lower-case event
+ * name, why it doesn't count]. Everything about weather in the air around you
+ * counts: thunderstorms and tornadoes, flash floods, wind, snow, ice and
+ * blizzards, cold and heat, fog, smoke and dust, tropical storms.
+ */
+const NOT_INTENSITY = [
+  [(e) => /\bfrost\b|\bfreeze\b/.test(e), 'about protecting crops and plants'],
+  [(e) => e.includes('red flag') || e.includes('fire weather'), 'about wildfire danger'],
+  [(e) => e.includes('air stagnation'), 'about pollution build-up (air quality is scored separately)'],
+  [(e) => e.includes('flood') && !e.includes('flash flood') && !e.includes('flood watch'), 'about river and water levels, not the weather itself'],
+  [(e) => e.includes('hydrologic'), 'about river and water levels, not the weather itself'],
+  [(e) => /coastal|lakeshore|beach|rip current|high surf|tsunami|low water/.test(e), 'about the shore and water'],
+  [(e) => /marine|small craft|gale|hazardous seas|freezing spray|brisk wind|hurricane force wind/.test(e)
+    || e === 'storm warning' || e === 'storm watch', 'for boats on open water'],
+  [(e) => e.includes('ashfall'), 'about volcanic ash, not weather'],
+];
+
+/** Why an alert doesn't count toward the score (null if it does). */
+export function alertExclusion(alert) {
+  const e = String(alert.event || '').toLowerCase().trim();
+  if (NON_WEATHER_EVENTS.some((w) => e.includes(w))) return 'not about the weather';
+  const rule = NOT_INTENSITY.find(([test]) => test(e));
+  return rule ? rule[1] : null;
+}
+
 /** Minimum for one alert: { level, floor } (0 for statements and non-weather alerts). */
 export function alertFloor(alert) {
   const event = String(alert.event || '');
   const e = event.toLowerCase();
-  if (NON_WEATHER_EVENTS.some((w) => e.includes(w))) return { level: 'none', floor: 0 };
+  if (alertExclusion(alert)) return { level: 'none', floor: 0 };
   const threat = String(alert.damageThreat || '').toUpperCase();
   if (e.includes('tornado warning')) {
     const t = String(alert.tornadoDamageThreat || alert.damageThreat || '').toUpperCase();
@@ -309,21 +465,26 @@ export function alertFloor(alert) {
   return { level: 'none', floor: 0 };
 }
 
-/** True when the alert's hazard window (onset→ends, falling back to effective→expires) contains time t. */
-export function alertActiveAt(alert, t) {
+/**
+ * True when the alert's hazard window (onset→ends, falling back to
+ * effective→expires) contains time t, or, given spanMs, overlaps any part of
+ * [t, t + spanMs). Hourly scores use a one-hour span, so a 40-minute warning
+ * from 6:07 to 6:45 still counts for the 6 PM hour.
+ */
+export function alertActiveAt(alert, t, spanMs = 0) {
   const time = +t;
   const start = alert.onset || alert.effective;
   const end = alert.ends || alert.expires;
-  if (start && time < Date.parse(start)) return false;
-  if (end && time >= Date.parse(end)) return false;
-  return true;
+  const s = start ? Date.parse(start) : -Infinity;
+  const e = end ? Date.parse(end) : Infinity;
+  return spanMs > 0 ? s < time + spanMs && e > time : time >= s && time < e;
 }
 
-/** Highest floor among alerts in effect at time t. */
-export function alertFloorAt(alerts, t) {
+/** Highest minimum among alerts in effect at time t (or during [t, t + spanMs)). */
+export function alertFloorAt(alerts, t, spanMs = 0) {
   let best = { floor: 0, alert: null, level: 'none' };
   for (const a of alerts || []) {
-    if (t != null && !alertActiveAt(a, t)) continue;
+    if (t != null && !alertActiveAt(a, t, spanMs)) continue;
     const f = alertFloor(a);
     if (f.floor > best.floor) best = { floor: f.floor, alert: a, level: f.level };
   }
@@ -368,7 +529,8 @@ export function bandFor(score) {
  * @param {object} c conditions: feelsLikeF, tempF, windMph, gustMph, precipRateIn,
  *   precipTypes[], visibilityMi, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, dewPointF,
  *   uvIndex, skyPct, pressureChange3hMb, alerts[]
- * @param {object} [opts] { at: Date|number — time used to decide which alerts are in effect }
+ * @param {object} [opts] { at: Date|number — time used to decide which alerts are in effect;
+ *   span: ms — count alerts in effect at any time during [at, at + span) (hourly scores use one hour) }
  */
 export function computeImpact(c, opts = {}) {
   const factors = IMPACT_FACTORS.map((f) => {
@@ -384,8 +546,30 @@ export function computeImpact(c, opts = {}) {
       hailIn: m.hailIn,
     };
   });
+  // Combination bonuses on top of the single factors.
+  const byKey = Object.fromEntries(factors.map((f) => [f.key, f]));
+  const x = comboInputs(c, byKey);
+  for (const k of COMBINATIONS) {
+    const [a, b] = k.parts(x);
+    const base = { key: k.key, label: k.label, weight: k.weight, unit: '', combo: true };
+    if (a == null || b == null) {
+      factors.push({ ...base, missing: true, s: 0, points: 0, reason: `Needs both ${k.aName} and ${k.bName}.` });
+      continue;
+    }
+    const prod = a * b;
+    factors.push({
+      ...base, missing: false, a, b, s: prod, points: k.weight * prod,
+      display: `${k.aName} ${fmt(a, 2)} × ${k.bName} ${fmt(b, 2)}`,
+      scaleNote: `bonus = ${k.weight} × ${k.aName} × ${k.bName}, because ${k.why}`,
+    });
+  }
+
+  // What actually happened nearby (only for hours where reports were looked up).
+  const reportsRow = stormReportsRow(c.stormReports);
+  if (reportsRow) factors.push(reportsRow);
+
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
-  const floor = alertFloorAt(c.alerts, opts.at ?? null);
+  const floor = alertFloorAt(c.alerts, opts.at ?? null, opts.span ?? 0);
   // An alert sets a minimum, and the weather still adds a quarter of its points on
   // top of it, so two warned storms only match if their weather matches. When the
   // weather alone is higher, the weather wins.
@@ -396,7 +580,8 @@ export function computeImpact(c, opts = {}) {
     floor: floor.floor > 0 ? { ...floor, onTop: WEATHER_ON_TOP * raw, lifted } : null,
     floorApplied: lifted > raw,
     factors,
-    missing: factors.filter((f) => f.missing).map((f) => f.key),
+    // Single factors with no data. (A bonus is only "missing" because one of these is.)
+    missing: factors.filter((f) => f.missing && !f.combo && !f.extra).map((f) => f.key),
   };
 }
 

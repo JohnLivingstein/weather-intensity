@@ -4,6 +4,7 @@
 // Node 18+ (the live check passes its own fetch headers).
 
 import { loadClimatology } from './climate.js';
+import { stormReportKind, STORM_REPORTS, PRECIP_TYPES } from './scoring.js';
 
 export const FALLBACK_LOCATION = { lat: 43.6282, lon: -83.5572 };
 
@@ -16,7 +17,10 @@ const HOUR = 3600e3;
 /* ------------------------------------------------------------------ */
 
 export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeoutMs = 20000 } = {}) {
-  return async function getJSON(url, accept) {
+  const getJSON = (url, accept) => fetchAs(url, accept, 'json');
+  getJSON.text = (url) => fetchAs(url, null, 'text'); // for CSV downloads
+  return getJSON;
+  async function fetchAs(url, accept, kind) {
     const host = new URL(url).host;
     const ctrl = new AbortController();
     const timer = setTimeout(() => ctrl.abort(), timeoutMs);
@@ -26,7 +30,7 @@ export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeou
         signal: ctrl.signal,
       });
       if (!res.ok) throw new Error(`${host} answered HTTP ${res.status}`);
-      return await res.json();
+      return kind === 'text' ? await res.text() : await res.json();
     } catch (e) {
       if (e.name === 'AbortError') throw new Error(`${host} timed out`);
       if (e instanceof TypeError) throw new Error(`${host} unreachable (offline?)`);
@@ -34,7 +38,7 @@ export function makeGetJSON({ fetchImpl = globalThis.fetch, headers = {}, timeou
     } finally {
       clearTimeout(timer);
     }
-  };
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -161,7 +165,7 @@ export function precipTypeFromWord(word, modifier) {
   if ((w === 'rain' || w === 'drizzle') && mod === 'freezing') return 'freezingRain';
   if (w.includes('sleet') || w.includes('ice_pellets')) return 'sleet';
   if (w.includes('snow') || w === 'flurries' || w.includes('ice_crystals')) return 'snow';
-  if (w.includes('rain') || w.includes('drizzle') || w.includes('thunderstorm') || w.includes('hail') || w === 'unknown') return 'rain';
+  if (w.includes('rain') || w.includes('drizzle') || w.includes('thunderstorm') || w.includes('hail')) return 'rain';
   return null;
 }
 
@@ -186,6 +190,23 @@ export function precipTypeFromWmo(code) {
   if ((code >= 71 && code <= 77) || code === 85 || code === 86) return 'snow';
   if ((code >= 51 && code <= 55) || (code >= 61 && code <= 65) || (code >= 80 && code <= 82) || code >= 95) return 'rain';
   return null;
+}
+
+/**
+ * Several kinds of precipitation reported in one hour (e.g. "-SN UP"): keep
+ * the single most dangerous one, rate × its type multiplier, so one kind's
+ * rate is never scored with another kind's multiplier. Reports of unknown
+ * type ("UP") only count when nothing else was reported; their type is then
+ * guessed from the temperature.
+ */
+export function dominantPrecip(candidates) {
+  const typed = candidates.filter((c) => c.type);
+  let best = null;
+  for (const c of typed.length ? typed : candidates) {
+    const v = c.rate * (c.type ? PRECIP_TYPES[c.type].multiplier : 1);
+    if (!best || v > best.v) best = { ...c, v };
+  }
+  return { types: best?.type ? [best.type] : [], impliedRateIn: best ? best.rate : 0 };
 }
 
 /* ------------------------------------------------------------------ */
@@ -221,9 +242,8 @@ export function hailSizeFromMetar(raw) {
 
 function parseObservation(f) {
   const p = f.properties || {};
-  const types = [];
   let thunder = false;
-  let impliedRate = 0;
+  const cands = [];
   let hail = null; // 'hail' | 'small' when the station reports it
   for (const w of p.presentWeather || []) {
     const word = String(w.weather || '');
@@ -231,13 +251,15 @@ function parseObservation(f) {
     if (word === 'hail' || /GR/.test(rawWx)) hail = 'hail';
     else if ((word === 'small_hail' || /GS/.test(rawWx)) && !hail) hail = 'small';
     if (word.includes('thunderstorm') || String(w.modifier || '').includes('thunderstorm')) thunder = true;
+    // "unknown" precipitation (automated stations that can't tell the type) is light and typeless
+    if (word === 'unknown') { cands.push({ type: null, rate: INTENSITY_RATE.snow.light }); continue; }
     const type = precipTypeFromWord(word, w.modifier);
     if (!type) continue;
-    if (!types.includes(type)) types.push(type);
     const intensity = w.intensity === 'light' || w.intensity === 'heavy' ? w.intensity : 'moderate';
     const table = word.includes('drizzle') ? INTENSITY_RATE.drizzle : type === 'snow' || type === 'sleet' ? INTENSITY_RATE.snow : INTENSITY_RATE.rain;
-    impliedRate = Math.max(impliedRate, table[intensity]);
+    cands.push({ type, rate: table[intensity] });
   }
+  const { types, impliedRateIn: impliedRate } = dominantPrecip(cands);
   // Sky cover from cloud layers (oktas → %), highest coverage wins.
   const OKTA = { SKC: 0, CLR: 0, FEW: 19, SCT: 44, BKN: 75, OVC: 100, VV: 100 };
   let sky = null;
@@ -290,12 +312,13 @@ export function pressureChange3h(obsList) {
 /* Open-Meteo helpers                                                  */
 /* ------------------------------------------------------------------ */
 
-function omSeries(json) {
+export function omSeries(json) {
   const h = json?.hourly;
   if (!h || !Array.isArray(h.time)) return null;
   const units = json.hourly_units || {};
   const times = h.time.map((s) => s * 1000);
-  const out = { times };
+  const index = new Map(times.map((t, i) => [t, i])); // hour stamp → position, for fast lookups
+  const out = { times, index };
   for (const [k, arr] of Object.entries(h)) {
     if (k === 'time') continue;
     if (k === 'visibility') {
@@ -311,6 +334,10 @@ function omSeries(json) {
 /** Instantaneous Open-Meteo value at time t (nearest hourly stamp within 90 min). */
 export function omValueAt(series, name, t) {
   if (!series || !series[name]) return null;
+  if (series.index) {
+    const i = series.index.get(Math.round(t / HOUR) * HOUR);
+    if (i !== undefined) return series[name][i];
+  }
   let best = -1, bestOff = Infinity;
   for (let i = 0; i < series.times.length; i++) {
     const off = Math.abs(series.times[i] - t);
@@ -331,6 +358,14 @@ export function omHourEndingValue(series, name, t) {
 export function omSumBetween(series, name, t0, t1) {
   if (!series || !series[name]) return null;
   let sum = 0, n = 0;
+  if (series.index && t0 % HOUR === 0 && t1 % HOUR === 0) {
+    // hour-aligned window: look up the stamps directly (hour-ending t0+1h … t1)
+    for (let t = t0 + HOUR; t <= t1; t += HOUR) {
+      const i = series.index.get(t);
+      if (i !== undefined && series[name][i] != null) { sum += series[name][i]; n++; }
+    }
+    return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+  }
   for (let i = 0; i < series.times.length; i++) {
     const end = series.times[i], start = end - HOUR;
     if (start >= t0 && end <= t1 && series[name][i] != null) { sum += series[name][i]; n++; }
@@ -357,22 +392,79 @@ export function localParts(t, timeZone) {
 
 const fix = (x) => Number(x).toFixed(4);
 
-export function openMeteoForecastUrl(lat, lon) {
+export function openMeteoForecastUrl(lat, lon, pastDays = 31) {
   return 'https://api.open-meteo.com/v1/forecast?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,visibility,cloud_cover,pressure_msl,weather_code',
-    past_hours: '8', forecast_hours: '32',
+    past_days: String(pastDays), forecast_days: '8', // history to rebuild + 7-day outlook (and their 6-h windows)
     temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
     timeformat: 'unixtime', timezone: 'auto',
   });
 }
 
-export function openMeteoAirQualityUrl(lat, lon) {
+export function openMeteoAirQualityUrl(lat, lon, pastDays = 31) {
   return 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({
     latitude: fix(lat), longitude: fix(lon),
     current: 'us_aqi,uv_index', hourly: 'us_aqi,uv_index',
-    forecast_days: '2', timeformat: 'unixtime', timezone: 'auto',
+    past_days: String(pastDays), forecast_days: '7', timeformat: 'unixtime', timezone: 'auto', // AQI/UV forecasts run out after ~4 days
   });
+}
+
+/**
+ * The ensemble models used for the ± ranges. Each is many slightly different
+ * runs of one forecast model; together they show how sure the forecast is.
+ * ICON and GEM don't provide gusts (their runs estimate them, see report.js).
+ */
+export const ENSEMBLE_MODELS = [
+  { key: 'gfs025', label: 'GFS', from: 'US' },
+  { key: 'ecmwf_ifs025', label: 'ECMWF', from: 'Europe' },
+  { key: 'icon_seamless', label: 'ICON', from: 'Germany' },
+  { key: 'gem_global', label: 'GEM', from: 'Canada' },
+  { key: 'ukmo_global_ensemble_20km', label: 'UKMO', from: 'UK' },
+];
+
+export function openMeteoEnsembleUrl(lat, lon, model = 'gfs025') {
+  return 'https://ensemble-api.open-meteo.com/v1/ensemble?' + new URLSearchParams({
+    latitude: fix(lat), longitude: fix(lon), models: model,
+    hourly: 'temperature_2m,relative_humidity_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl',
+    forecast_days: '8', temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
+    timeformat: 'unixtime', timezone: 'auto',
+  });
+}
+
+const ENS_VARS = { temperature_2m: 't', relative_humidity_2m: 'rh', wind_speed_10m: 'w', wind_gusts_10m: 'g', precipitation: 'p', snowfall: 's', cloud_cover: 'c', pressure_msl: 'pr' };
+const ENS_CACHE_MS = 6 * 3600e3; // ensembles are rerun every 6–12 hours
+
+/** Ensemble JSON → { times, members: [{ t:[], rh:[], w:[], g:[], p:[], s:[], c:[], pr:[] }] } (rounded, compact). */
+export function parseEnsemble(json) {
+  const h = json?.hourly;
+  if (!h || !Array.isArray(h.time)) throw new Error('ensemble response had no hourly data');
+  const members = [];
+  for (const [name, short] of Object.entries(ENS_VARS)) {
+    for (const [k, arr] of Object.entries(h)) {
+      if (k !== name && !k.startsWith(`${name}_member`)) continue;
+      const m = k === name ? 0 : Number(k.split('_member')[1]);
+      (members[m] ||= {})[short] = arr.map((v) => (v == null ? null : Math.round(v * 100) / 100));
+    }
+  }
+  return { times: h.time.map((s) => s * 1000), members: members.filter(Boolean) };
+}
+
+/**
+ * Stored ensemble (one entry per model) → a flat list of members, each with
+ * its model, an hour → position map, and a weight of 1 / (members in its
+ * model) so every model counts equally.
+ */
+function prepareEnsemble(raw) {
+  const models = [];
+  const members = [];
+  for (const m of raw.models || []) {
+    const idx = new Map(m.times.map((t, i) => [t, i]));
+    const n = m.members.length;
+    models.push({ key: m.key, label: m.label, from: m.from, n });
+    for (const mem of m.members) members.push({ ...mem, model: m.key, idx, weight: 1 / n });
+  }
+  return { fetchedAt: raw.fetchedAt, failed: raw.failed || [], models, members };
 }
 
 /**
@@ -380,9 +472,15 @@ export function openMeteoAirQualityUrl(lat, lon) {
  * snapshot.errors and the scoring uses whatever loaded.
  * @param {{lat:number, lon:number, getJSON?:Function, storage?:Storage, now?:number, onProgress?:Function}} o
  */
-export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, now = Date.now(), onProgress = () => {} }) {
+/**
+ * @param {number} [o.pastDays] how many past days to fetch for history (Open-Meteo allows up to 92).
+ * @param {{get(key):Promise, set(key, value):Promise}} [o.bigCache] async store for large data (the ensembles).
+ *   The app asks for 92 when its saved history has gaps and 3 otherwise.
+ */
+export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, bigCache = null, now = Date.now(), onProgress = () => {}, pastDays = 31 }) {
+  pastDays = Math.max(2, Math.min(92, Math.round(pastDays)));
   const errors = {};
-  const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null };
+  const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null, ens: null };
   const pt = `${fix(lat)},${fix(lon)}`;
 
   const nwsPart = (async () => {
@@ -405,6 +503,7 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     const obsP = getJSON(`${pp.observationStations}?limit=6`, GEO_JSON)
       .then(async (st) => {
         const stations = (st.features || []).map((f) => ({ id: f.properties.stationIdentifier, name: f.properties.name }));
+        snap.stationList = stations;
         const start = new Date(now - 4 * HOUR).toISOString().replace(/\.\d{3}Z$/, 'Z');
         for (const s of stations.slice(0, 3)) {
           try {
@@ -447,11 +546,34 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     })
     .catch((e) => { errors.alerts = e.message; });
 
-  const omPart = getJSON(openMeteoForecastUrl(lat, lon))
+  const omPart = getJSON(openMeteoForecastUrl(lat, lon, pastDays))
     .then((j) => { snap.om = omSeries(j); snap.omTimeZone = j.timezone; onProgress('om-forecast'); })
     .catch((e) => { errors.om = e.message; });
 
-  const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon))
+  // Ensembles from several models (for the ± ranges). About 1.3 MB together,
+  // so they're kept in the large cache (IndexedDB in the app) for 6 hours.
+  const ensKey = `wi-ens-v2:${lat.toFixed(1)},${lon.toFixed(1)}`;
+  const ensPart = (async () => {
+    let cached = null;
+    try { cached = bigCache ? await bigCache.get(ensKey) : null; } catch { /* ignore */ }
+    if (cached && now - cached.fetchedAt < ENS_CACHE_MS) { snap.ens = prepareEnsemble(cached); return; }
+    const results = await Promise.allSettled(ENSEMBLE_MODELS.map((m) =>
+      getJSON(openMeteoEnsembleUrl(lat, lon, m.key)).then((j) => ({ ...m, ...parseEnsemble(j) }))));
+    const ok = results.filter((r) => r.status === 'fulfilled').map((r) => r.value)
+      .filter((m) => m.members.some((mem) => mem.t?.some((v) => v != null)));
+    const failed = results.map((r, i) => (r.status === 'rejected' ? `${ENSEMBLE_MODELS[i].label}: ${r.reason?.message}` : null)).filter(Boolean);
+    if (!ok.length) {
+      errors.ens = failed[0] || 'no ensemble model answered';
+      if (cached) snap.ens = prepareEnsemble(cached); // older ranges beat none
+      return;
+    }
+    const raw = { fetchedAt: now, failed, models: ok.map((m) => ({ key: m.key, label: m.label, from: m.from, times: m.times, members: m.members })) };
+    snap.ens = prepareEnsemble(raw);
+    try { if (bigCache) await bigCache.set(ensKey, raw); } catch { /* cache full: keep in memory */ }
+    onProgress('om-ensemble');
+  })();
+
+  const aqPart = getJSON(openMeteoAirQualityUrl(lat, lon, pastDays))
     .then((j) => {
       snap.aq = { series: omSeries(j), current: j.current ? { aqi: j.current.us_aqi ?? null, uv: j.current.uv_index ?? null, time: j.current.time * 1000 } : null };
       onProgress('om-aq');
@@ -471,6 +593,266 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     }
   });
 
-  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart]);
+  // Past station measurements and alerts for the days history rebuilds.
+  const pastPart = nwsPart.then(async () => {
+    const stationId = snap.station?.id || snap.stationList?.[0]?.id;
+    const startMs = Math.floor(now / HOUR) * HOUR - (pastDays + 1) * 24 * HOUR;
+    const day = (t) => new Date(t).toISOString().slice(0, 10);
+    const [obs, alerts, reports] = await Promise.allSettled([
+      stationId ? loadPastObs({ stationId, startMs, endMs: now, getJSON }) : Promise.resolve(null),
+      loadPastAlerts({ lat, lon, startDay: day(startMs), endDay: day(now + 24 * HOUR), getJSON }),
+      loadStormReports({ lat, lon, state: snap.place?.state, startMs: startMs - 12 * HOUR, endMs: now + HOUR, getJSON }),
+    ]);
+    snap.stormReports = reports.status === 'fulfilled' ? reports.value : null;
+    if (reports.status === 'rejected') errors.stormReports = reports.reason?.message;
+    snap.pastObs = obs.status === 'fulfilled' ? obs.value : null;
+    snap.pastObsStation = stationId;
+    snap.pastAlerts = alerts.status === 'fulfilled' ? alerts.value : null;
+    if (obs.status === 'rejected') errors.pastObs = obs.reason?.message;
+    if (alerts.status === 'rejected') errors.pastAlerts = alerts.reason?.message;
+  });
+
+  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart]);
   return snap;
+}
+
+/* ------------------------------------------------------------------ */
+/* Looking up any past day                                             */
+/* ------------------------------------------------------------------ */
+
+const shiftDay = (day, n) => {
+  const t = Date.parse(`${day}T12:00:00Z`) + n * 86400e3;
+  return new Date(t).toISOString().slice(0, 10);
+};
+
+/**
+ * Hourly weather for one past date (and the days either side, for the 12-h
+ * windows) from the Open-Meteo archive (ERA5 reanalysis, 1940 → about 5 days
+ * ago), plus past air quality where it exists (about 2022 on). Returns a
+ * snapshot-shaped object the scoring code can use like a forecast.
+ */
+export async function loadArchiveDay({ lat, lon, day, stationId = null, state = null, getJSON = makeGetJSON() }) {
+  const range = { start_date: shiftDay(day, -1), end_date: shiftDay(day, 1) };
+  const common = { latitude: fix(lat), longitude: fix(lon), timeformat: 'unixtime', timezone: 'auto', ...range };
+  const archUrl = 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({
+    ...common,
+    hourly: 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl,weather_code',
+    temperature_unit: 'fahrenheit', wind_speed_unit: 'mph', precipitation_unit: 'inch',
+  });
+  const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({ ...common, hourly: 'us_aqi,uv_index' });
+  const dayStart = Date.parse(`${day}T00:00:00Z`);
+  const [arch, aq, obs, alerts, reports] = await Promise.allSettled([
+    getJSON(archUrl), getJSON(aqUrl),
+    stationId ? loadPastObs({ stationId, startMs: dayStart - 12 * HOUR, endMs: dayStart + 36 * HOUR, getJSON }) : Promise.resolve(null),
+    loadPastAlerts({ lat, lon, startDay: range.start_date, endDay: range.end_date, getJSON }),
+    loadStormReports({ lat, lon, state, startMs: dayStart - 18 * HOUR, endMs: dayStart + 42 * HOUR, getJSON }),
+  ]);
+  if (arch.status !== 'fulfilled') throw new Error(arch.reason?.message || 'the weather archive did not answer');
+  const om = omSeries(arch.value);
+  const aqSeries = aq.status === 'fulfilled' ? omSeries(aq.value) : null;
+  const hasAq = !!aqSeries?.us_aqi?.some((v) => v != null);
+  return {
+    lat, lon, om, aq: hasAq ? { series: aqSeries, current: null } : null, grid: null, obs: null, obsList: [],
+    alerts: [], ens: null, timeZone: arch.value.timezone, fetchedAt: Date.parse(`${day}T12:00:00Z`),
+    pastObs: obs.status === 'fulfilled' ? obs.value : null, pastObsStation: stationId,
+    pastAlerts: alerts.status === 'fulfilled' ? alerts.value : null,
+    stormReports: reports.status === 'fulfilled' ? reports.value : null,
+    errors: {
+      ...(reports.status === 'rejected' ? { stormReports: reports.reason?.message } : {}),
+      ...(hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' }),
+      ...(obs.status === 'rejected' ? { pastObs: obs.reason?.message } : {}),
+      ...(alerts.status === 'rejected' ? { pastAlerts: alerts.reason?.message } : {}),
+    },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Past station measurements and past NWS alerts (Iowa Environmental Mesonet) */
+/* ------------------------------------------------------------------ */
+// The model archives smooth out small storms (a thunderstorm can vanish in a
+// 30 km grid cell), so past hours also use what the nearest station actually
+// measured, and past NWS watches/warnings/advisories set the same floors the
+// live score uses. Both come from the free IEM archives (Iowa State University).
+const IEM = 'https://mesonet.agron.iastate.edu';
+
+/** NWS station id (e.g. KCFS) → IEM's id (CFS) for contiguous-US airports. */
+export function iemStationId(id) {
+  return id && /^K[A-Z0-9]{3}$/.test(id) ? id.slice(1) : id;
+}
+
+const METAR_RATE = { // liquid in/hr implied by a reported intensity (as for live observations)
+  rain: { light: 0.03, moderate: 0.2, heavy: 0.4 },
+  drizzle: { light: 0.005, moderate: 0.01, heavy: 0.02 },
+  snow: { light: 0.02, moderate: 0.05, heavy: 0.1 },
+};
+
+/** METAR present-weather codes (e.g. "+TSRA BR", "-FZDZ", "VCTS") → types, thunder, implied rate. */
+export function parseMetarWeather(codes) {
+  const out = { types: [], thunder: false, impliedRateIn: 0 };
+  const cands = [];
+  for (let tok of String(codes || '').trim().split(/\s+/)) {
+    if (!tok) continue;
+    const intensity = tok[0] === '+' ? 'heavy' : tok[0] === '-' ? 'light' : 'moderate';
+    tok = tok.replace(/^[+-]/, '');
+    const vicinity = tok.startsWith('VC');
+    tok = tok.replace(/^VC/, '');
+    if (tok.includes('TS')) out.thunder = true;
+    if (vicinity || /^(BL|DR)/.test(tok)) continue; // nearby or blowing: not falling here
+    const freezing = tok.includes('FZ');
+    const add = (type, table) => cands.push({ type, rate: table[intensity] });
+    if (/(RA|DZ)/.test(tok)) add(freezing ? 'freezingRain' : 'rain', tok.includes('DZ') && !tok.includes('RA') ? METAR_RATE.drizzle : METAR_RATE.rain);
+    if (/PL/.test(tok)) add('sleet', METAR_RATE.snow);
+    if (/(SN|SG|IC|GS)/.test(tok)) add('snow', METAR_RATE.snow);
+    if (/GR/.test(tok)) { add('rain', METAR_RATE.rain); out.hail = 'hail'; }
+    if (/GS/.test(tok) && !out.hail) out.hail = 'small';
+    // UP = precipitation of unknown type (automated stations): light, type guessed later from temperature
+    if (/UP/.test(tok)) cands.push({ type: null, rate: METAR_RATE.snow.light });
+  }
+  return { ...out, ...dominantPrecip(cands) };
+}
+
+const SKY_PCT = { SKC: 0, CLR: 0, NSC: 0, FEW: 19, SCT: 44, BKN: 75, OVC: 100, VV: 100 };
+
+/** IEM ASOS CSV → Map(hour start ms → that hour's measurements). */
+export function parsePastObs(csv) {
+  const lines = String(csv).trim().split(/\r?\n/).filter((l) => l && !l.startsWith('#'));
+  if (lines.length < 2) return new Map();
+  const head = lines[0].split(',');
+  const col = (name) => head.indexOf(name);
+  const C = Object.fromEntries(['valid', 'tmpf', 'dwpf', 'relh', 'sknt', 'gust', 'vsby', 'wxcodes', 'alti', 'mslp', 'p01i', 'skyc1', 'skyc2', 'skyc3'].map((k) => [k, col(k)]));
+  const num = (v) => (v == null || v === '' || v === 'null' || v === 'M' ? null : Number(v));
+  const hours = new Map();
+  for (const line of lines.slice(1)) {
+    const f = line.split(',');
+    const t = Date.parse(`${f[C.valid].replace(' ', 'T')}:00Z`);
+    if (!Number.isFinite(t)) continue;
+    const hourStart = Math.floor(t / HOUR) * HOUR;
+    if (!hours.has(hourStart)) hours.set(hourStart, { reports: [] });
+    hours.get(hourStart).reports.push({
+      t, tempF: num(f[C.tmpf]), dewPointF: num(f[C.dwpf]), rh: num(f[C.relh]),
+      windMph: num(f[C.sknt]) == null ? null : num(f[C.sknt]) * 1.1507794,
+      gustMph: num(f[C.gust]) == null ? null : num(f[C.gust]) * 1.1507794,
+      visibilityMi: num(f[C.vsby]), wx: f[C.wxcodes] === 'null' ? '' : f[C.wxcodes] || '',
+      pressureMb: num(f[C.mslp]) ?? (num(f[C.alti]) == null ? null : num(f[C.alti]) * 33.8639),
+      precipIn: num(f[C.p01i]),
+      sky: Math.max(-1, ...[f[C.skyc1], f[C.skyc2], f[C.skyc3]].map((c) => SKY_PCT[c] ?? -1)),
+    });
+  }
+  const out = new Map();
+  for (const [hourStart, { reports }] of hours) {
+    reports.sort((a, b) => a.t - b.t);
+    const last = (k) => { for (let i = reports.length - 1; i >= 0; i--) if (reports[i][k] != null) return reports[i][k]; return null; };
+    const vals = (k) => reports.map((r) => r[k]).filter((v) => v != null);
+    const wx = parseMetarWeather(reports.map((r) => r.wx).join(' '));
+    const gusts = vals('gustMph'), vis = vals('visibilityMi'), pcp = vals('precipIn'), sky = vals('sky').filter((v) => v >= 0);
+    out.set(hourStart, {
+      tempF: last('tempF'), dewPointF: last('dewPointF'), rh: last('rh'), windMph: last('windMph'),
+      gustMph: gusts.length ? Math.max(...gusts) : null, visibilityMi: vis.length ? Math.min(...vis) : null,
+      precipIn: pcp.length ? Math.max(...pcp) : null, pressureMb: last('pressureMb'),
+      skyPct: sky.length ? Math.max(...sky) : null, ...wx,
+    });
+  }
+  return out;
+}
+
+/** The station's measurements from startMs to endMs (one CSV request). */
+export async function loadPastObs({ stationId, startMs, endMs, getJSON }) {
+  const a = new Date(startMs), b = new Date(endMs);
+  const p = new URLSearchParams({
+    station: iemStationId(stationId), tz: 'Etc/UTC', format: 'onlycomma', latlon: 'no', missing: 'null', trace: '0.0001', direct: 'no',
+    year1: a.getUTCFullYear(), month1: a.getUTCMonth() + 1, day1: a.getUTCDate(), hour1: a.getUTCHours(),
+    year2: b.getUTCFullYear(), month2: b.getUTCMonth() + 1, day2: b.getUTCDate(), hour2: b.getUTCHours(),
+  });
+  for (const d of ['tmpf', 'dwpf', 'relh', 'sknt', 'gust', 'vsby', 'wxcodes', 'alti', 'mslp', 'p01i', 'skyc1', 'skyc2', 'skyc3']) p.append('data', d);
+  p.append('report_type', '3'); // routine reports
+  p.append('report_type', '4'); // specials (sudden changes, e.g. a storm arriving)
+  const url = `${IEM}/cgi-bin/request/asos.py?${p}`;
+  // The archive asks clients to slow down when busy (HTTP 429/503): wait and retry twice.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return parsePastObs(await getJSON.text(url));
+    } catch (e) {
+      if (attempt >= 2 || !/HTTP (429|503)/.test(e.message)) throw e;
+      await new Promise((r) => setTimeout(r, 2000 * (attempt + 1)));
+    }
+  }
+}
+
+/** Past NWS watches, warnings and advisories that covered this point (VTEC events). */
+export async function loadPastAlerts({ lat, lon, startDay, endDay, getJSON }) {
+  const q = new URLSearchParams({ lat: fix(lat), lon: fix(lon), sdate: startDay, edate: endDay });
+  const [events, sbws] = await Promise.allSettled([
+    getJSON(`${IEM}/json/vtec_events_bypoint.py?${q}`),
+    // Storm-based warnings carry the tags the score uses: hail size, tornado observed, damage threat.
+    getJSON(`${IEM}/json/sbw_by_point.py?${q}`),
+  ]);
+  if (events.status !== 'fulfilled') throw events.reason;
+  const tags = sbws.status === 'fulfilled' ? warningTags(sbws.value.sbws) : new Map();
+  return (events.value.events || []).filter((e) => e.name && e.issue && e.expire)
+    .map((e) => ({ event: e.name, onset: e.issue, ends: e.expire, source: 'IEM', ...(tags.get(vtecKey(e)) || {}) }));
+}
+
+const vtecKey = (e) => `${e.wfo}|${e.phenomena}|${e.significance}|${e.eventid}|${String(e.issue).slice(0, 4)}`;
+
+/** IEM storm-based warnings → Map(VTEC key → the same tag fields live alerts have). */
+export function warningTags(sbws) {
+  const out = new Map();
+  for (const w of sbws || []) {
+    const tag = {
+      maxHailSizeIn: parseHailSize(w.issue_hailtag),
+      tornadoDetection: w.issue_tornadotag || null,
+      tornadoDamageThreat: w.issue_tornadodamagetag || null,
+      damageThreat: w.issue_tornadodamagetag || w.issue_thunderstormdamagetag || w.issue_damagetag || null,
+    };
+    out.set(vtecKey(w), Object.fromEntries(Object.entries(tag).filter(([, v]) => v != null)));
+  }
+  return out;
+}
+
+/* ---- NWS Local Storm Reports (what actually happened) ---- */
+
+const toRad = (d) => (d * Math.PI) / 180;
+/** Great-circle distance in miles and the compass direction from (lat0, lon0) to (lat, lon). */
+export function distanceAndDirection(lat0, lon0, lat, lon) {
+  const dLat = toRad(lat - lat0), dLon = toRad(lon - lon0);
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat0)) * Math.cos(toRad(lat)) * Math.sin(dLon / 2) ** 2;
+  const mi = 2 * 3958.8 * Math.asin(Math.sqrt(a));
+  const y = Math.sin(dLon) * Math.cos(toRad(lat));
+  const x = Math.cos(toRad(lat0)) * Math.sin(toRad(lat)) - Math.sin(toRad(lat0)) * Math.cos(toRad(lat)) * Math.cos(dLon);
+  const brg = (Math.atan2(y, x) * 180) / Math.PI;
+  const dir = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'][Math.round(((brg + 360) % 360) / 45) % 8];
+  return { mi, dir };
+}
+
+/** Accumulation reports (totals) as opposed to events at a moment. */
+export const TOTAL_KINDS = new Set(['rain', 'snow', 'ice']);
+
+/**
+ * NWS storm reports within the scoring radius of (lat, lon) between startMs
+ * and endMs, from IEM's archive (by state, so it's one small request).
+ * Each: { t, kind, typetext, magnitude, ef, distanceMi, dir, place, remark, total }.
+ */
+export async function loadStormReports({ lat, lon, state, startMs, endMs, getJSON }) {
+  const iso = (t) => new Date(t).toISOString().slice(0, 16) + 'Z';
+  const q = new URLSearchParams({ sts: iso(startMs), ets: iso(endMs) });
+  if (state) q.set('states', state);
+  const j = await getJSON(`${IEM}/geojson/lsr.geojson?${q}`);
+  const out = [];
+  for (const f of j.features || []) {
+    const p = f.properties || {};
+    const kind = stormReportKind(p.typetext);
+    if (!kind) continue;
+    const [rlon, rlat] = f.geometry?.coordinates || [p.lon, p.lat];
+    const { mi, dir } = distanceAndDirection(lat, lon, rlat, rlon);
+    if (mi > STORM_REPORTS.radiusMi) continue;
+    const ef = /\bEF[- ]?([0-5])\b/i.exec(p.remark || '')?.[1];
+    out.push({
+      t: Date.parse(p.valid.endsWith('Z') ? p.valid : `${p.valid}Z`), kind, typetext: p.typetext,
+      magnitude: p.magnitude == null || p.magnitude === '' ? null : Number(p.magnitude),
+      ef: ef != null ? Number(ef) : null, distanceMi: Math.round(mi * 10) / 10, dir,
+      place: [p.city, p.county ? `${p.county} County` : null].filter(Boolean).join(', '),
+      remark: (p.remark || '').slice(0, 200), total: TOTAL_KINDS.has(kind),
+    });
+  }
+  return out.sort((a, b) => a.t - b.t);
 }

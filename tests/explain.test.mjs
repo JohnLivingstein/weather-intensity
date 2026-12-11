@@ -9,6 +9,7 @@ const step = (x, label) => x.steps.find((s) => s.label.startsWith(label));
 test('every Impact factor in every scenario shows working that lands on its real s and points', () => {
   for (const [name, sc] of Object.entries(SCENARIOS)) {
     for (const f of computeImpact(sc.conditions).factors) {
+      if (f.combo || f.extra) continue; // bonuses and storm reports have their own tests
       const x = explainImpactFactor(f);
       if (f.missing) { assert.equal(x.status, 'missing'); continue; }
       const sLine = step(x, 'Share of the way').text;
@@ -22,7 +23,7 @@ test('every Impact factor in every scenario shows working that lands on its real
 test('the worked numbers multiply out to the points shown (within rounding)', () => {
   for (const sc of Object.values(SCENARIOS)) {
     for (const f of computeImpact(sc.conditions).factors) {
-      if (f.missing) continue;
+      if (f.missing || f.combo || f.extra) continue;
       const shownS = Number(fixed(f.s, 3).replace(MINUS, '-'));
       assert.ok(Math.abs(f.weight * shownS - f.points) <= 0.0005 * f.weight + 1e-9);
     }
@@ -120,4 +121,26 @@ test('hail working keeps enough places that each step follows from the one befor
   const x = explainImpactFactor(f);
   assert.equal(step(x, 'Now').text, '1.75 in stones, scored on size²: 1.75 × 1.75 = 3.0625');
   assert.equal(step(x, 'Share of the way').text, '(3.0625 − 0.25) ÷ (1 − 0.25) = 2.8125 ÷ 0.75 = 3.750');
+});
+
+test('worse-together bonuses show both scales multiplied', () => {
+  const f = computeImpact(SCENARIOS.blizzard.conditions).factors.find((x) => x.key === 'blowingSnow');
+  const x = explainImpactFactor(f);
+  assert.equal(step(x, 'Bonus').text, `weight × gusts × snow = 10 × ${fixed(f.a, 3)} × ${fixed(f.b, 3)} = ${fixed(f.points, 2)}`);
+  assert.match(x.verdict, /only when both/);
+});
+
+test('storm reports nearby show units × closeness for each report', async () => {
+  const { stormReportsRow } = await import('../js/scoring.js');
+  const row = stormReportsRow([{ kind: 'hail', magnitude: 2, distanceMi: 5, dir: 'E' }, { kind: 'windDamage', distanceMi: 2, dir: 'N' }]);
+  const x = explainImpactFactor(row);
+  assert.equal(x.steps.length, 3);
+  assert.equal(x.steps[0].text, '2 units × closeness (1 − 5 ÷ 15 = 0.667) = 1.333');
+  assert.equal(step(x, 'Points').text, `20 × ${num(row.s, 3)} units = ${fixed(row.points, 2)}`);
+});
+
+test('a day saved before the step-by-step view still explains itself without fake working', () => {
+  const x = explainImpactFactor({ key: 'gust', label: 'Wind gusts', weight: 9, points: 4.2, s: 0.47, display: '35 mph', scaleNote: 'onset 15 → severe 58 mph' });
+  assert.equal(x.steps.length, 0);
+  assert.match(x.verdict, /only its points were kept/);
 });

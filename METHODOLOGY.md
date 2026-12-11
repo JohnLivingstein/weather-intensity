@@ -4,10 +4,13 @@ The app shows two numbers:
 
 | Score | Question it answers | 0 means | 100 means |
 |---|---|---|---|
-| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | Every weather factor is sitting at its "clearly severe" benchmark at the same time |
+| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | All 13 weather factors sitting at their "clearly severe" benchmarks at the same time (combination bonuses come on top) |
 | **Anomaly Score** | How unusual is this for here, at this time of year? | Exactly normal for this place, date and hour | On average, conditions are 3 standard deviations from normal |
 
-Both scores are linear and have no upper limit. Each one starts at 0 and rises in a straight line as conditions get worse. Nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh. A storm twice as far past the benchmark scores twice as many points.
+Neither score has an upper limit, and nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh.
+
+- **Every single factor is linear.** It starts at 0 and rises in a straight line as conditions get worse. A factor twice as far past its benchmark scores twice as many points.
+- **Combination bonuses (§2.6)** add extra points when two hazards hit at once, such as wind with snow. Each bonus multiplies the two factors, so it is still a straight line in either one while the other holds steady. When both worsen together, it grows faster than a straight line, which is the point.
 
 All the formulas, onsets, references and weights below are exactly what the code uses (`js/scoring.js`). The worked examples were printed by the real engine (`node scripts/examples.mjs`).
 
@@ -37,11 +40,11 @@ The tiers above 100 get wider as they go up (50, 50, 100, then 200 points), so e
 
 | Band | Example | Anomaly equivalent |
 |---|---|---|
-| Extreme | The 1978 Great Lakes blizzard, about 112; a thunderstorm with 2 in hail, about 110 | Conditions averaging 3σ from normal |
-| Violent | A thunderstorm with 2.75 in (baseball) hail, about 158 | 4.5σ |
-| Destructive | A Category 4 hurricane eyewall, about 227; 4 in (softball) hail, about 270 | 6σ |
+| Extreme | A thunderstorm with 2 in (hen egg) hail, about 127; the same storm with 1.75 in (golf ball) hail, about 114 | Conditions averaging 3σ from normal |
+| Violent | The 1978 Great Lakes blizzard, about 185; a thunderstorm with 2.75 in (baseball) hail, about 174 | 4.5σ |
+| Destructive | A Category 4 hurricane eyewall, about 248; 4 in (softball) hail, about 287 | 6σ |
 | Catastrophic | | 9σ |
-| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 917 | 15σ |
+| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,002 | 15σ |
 
 The top band, Apocalyptic, is open-ended. In the app it is drawn with red hazard stripes, so it never depends on color alone.
 
@@ -72,10 +75,12 @@ For "lower is worse" factors (visibility), the reference is smaller than the ons
 ### 2.2 Adding the factors up
 
 ```
-Impact = Σ  w_i · s_i          (the weights w_i add up to 100)
+Impact = Σ  w_i · s_i   +   Σ  c_k · s_a · s_b
+         (14 factors,       (4 combination bonuses, §2.6)
+          weights add to 100)
 ```
 
-Each factor therefore contributes `w_i × s_i` **points**. Those points are what you see when you tap the score for the breakdown, and **Show the math** under each factor lays out this calculation with the real numbers plugged in.
+Each factor contributes `w_i × s_i` **points**, and each bonus `c_k × s_a × s_b`. Those points are what you see when you tap the score, and **Show the math** under each one lays out the calculation with the real numbers plugged in.
 
 ### 2.3 Factors, onsets, references, weights
 
@@ -141,8 +146,9 @@ s_hail = max( 0, (size² − 0.5²) ÷ (1² − 0.5²) )
 
 - **Why size squared.** Damage climbs much faster than a stone's width: a 2 in stone carries about 16 times the energy of a 1 in stone. Scoring on width alone left 2 in hail barely above a heavy snowstorm. Scoring on energy would put softball hail far above a hurricane eyewall. Size squared sits between the two. The score is still a straight line in size².
 - **Where the size comes from.** First, the largest hail size stated in an NWS alert in effect for your location (Severe Thunderstorm and Tornado Warnings carry a "max hail size"). Second, a station report of hail: the size in its remarks (e.g. `GR 1 3/4`) when given, otherwise ¾ in (penny). Small hail and graupel count as ¼ in, below the onset.
-- **The 24-hour chart** uses the alerts in effect at each hour. Hail is too local to forecast for a single point, so the forecast grid's "chance of hail" wording is not used.
-- A thunderstorm with 2 in hail scores **110.4 (Extreme)** on its own (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **65.5 (Rough)** (example F).
+- **The 7-day chart and past days** use the alerts in effect during each hour (past days read hail sizes from the archive of storm-based warnings). Hail is too local to forecast for a single point, so the forecast grid's "chance of hail" wording is not used.
+- A thunderstorm with 2 in hail scores **126.9 (Extreme)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **81.6 (Severe)**, its blowing-snow bonus included (example F).
+- **A real day:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 5 miles east. That day used to read 75, the same as the June 10 Tornado Warning day. It now reads **122**, and June 10 reads **113**.
 
 ### 2.5 NWS alerts set a minimum, never a cap
 
@@ -164,14 +170,92 @@ weather  = Σ w_i · s_i
 Impact   = max( weather ,  highest minimum in effect + weather ÷ 4 )
 ```
 
-- **Why the weather adds on top.** With a plain minimum, every storm under a Warning read exactly 75 unless its weather alone passed 75, so two very different tornado warnings showed the same number. Adding a quarter of the weather keeps warned storms apart: two radar-indicated tornado warnings with weather scores of 45 and 65 read 111 and 116.
-- **Tornado Warnings get their own minimums**, read from the warning's tags. A Tornado Warning means "take shelter now", so it starts in Extreme.
-- An alert only raises the score. If the weather alone is higher than minimum + weather ÷ 4, the weather is the score: a historic blizzard scoring 112 stays 112 under a Blizzard Warning.
-- An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 24-hour chart from the hour it begins.
-- Statements (e.g. Special Weather Statement) and alerts that are not about the weather (e.g. Child Abduction Emergency) have no minimum.
+- **Why the weather adds on top.** With a plain minimum, every storm under a Warning read exactly 75 unless its weather alone passed 75, so two very different tornado-warning days showed the same number. Adding a quarter of the weather keeps warned storms apart: two radar-indicated tornado warnings with weather scores of 45 and 77 read 111 and 119.
+- **Tornado Warnings get their own minimums**, read from the warning's tags (past days use the same tags from the Iowa Environmental Mesonet's archive of storm-based warnings). A Tornado Warning means "take shelter now", so it starts in Extreme.
+- An alert only raises the score. If the weather alone is higher than minimum + weather ÷ 4, the weather is the score: the 1978 blizzard scoring 185 stays 185 under a Blizzard Warning.
+- An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 7-day chart from the hour it begins.
+- **Hourly scores count every alert that overlaps the hour.** The 7-day chart and past days score each hour at its start, so a 40-minute Tornado Warning from 6:07 to 6:45 PM used to fall between two hours and count for neither. It now counts for the 6 PM hour. The score right now uses the alerts in effect right now.
+- Statements (e.g. Special Weather Statement) have no minimum.
+- **Only alerts about the weather you're in count.** Alerts that have no bearing on how intense the weather is set no minimum; the app still shows them, marked "doesn't affect the score", with the reason:
+
+  | Doesn't count | Why |
+  |---|---|
+  | Frost Advisory, Freeze Watch/Warning, Hard Freeze | About protecting crops and plants |
+  | Red Flag Warning, Fire Weather Watch | About wildfire danger |
+  | Air Stagnation Advisory | About pollution build-up (air quality is scored separately) |
+  | Flood Warning/Advisory (river and areal), Hydrologic statements | About water levels, often after the rain has stopped |
+  | Coastal/Lakeshore Flood, Beach Hazards, Rip Current, High Surf, Low Water, Tsunami | About the shore and water |
+  | Small Craft, Gale, Storm (marine), Hazardous Seas, Special Marine, Freezing Spray, Hurricane Force Wind | For boats on open water |
+  | Child Abduction, Civil Danger, Evacuation, Avalanche, Earthquake, tests and others | Not about the weather |
+
+  Everything else counts: thunderstorms and tornadoes, **flash floods** and **Flood Watches** (heavy rain), wind, snow, ice and blizzards, cold and heat, fog, smoke and dust, tropical storms and hurricanes.
 - When an alert is what sets the number, the app says so and still shows the weather-only score.
 
-### 2.6 Why these weights (and the two changes I made)
+### 2.6 Combination bonuses: hazards that are worse together
+
+Some hazards make each other worse. Wind with snow makes blowing snow and whiteouts. Wind with ice brings down ice-loaded trees and power lines. Adding their points separately understates that, so four pairs get a bonus:
+
+```
+bonus = c × s_a × s_b
+```
+
+`s_a` and `s_b` are the same scales the two factors already use: 0 at onset, 1 at severe, no cap.
+
+| Bonus | s_a | s_b | c | Why |
+|---|---|---|---:|---|
+| Blowing snow | Wind gusts | Snow: falling rate (at the snow multiplier) + new snow in 12 h | 10 | Wind lifts falling and fresh snow into whiteouts and drifts |
+| Ice + wind | Wind gusts | Ice accretion (12 h) | 6 | Ice-loaded trees and power lines break in wind |
+| Storm winds | Wind gusts | Thunder chance | 6 | Thunderstorms bring sudden damaging gusts |
+| Flash flooding | Rain rate (rain only, ÷ 0.30 in/hr) | Thunder chance | 4 | Downpours in thunderstorms flood roads quickly |
+
+How the bonuses behave:
+
+- **Zero unless both hazards are present.** Wind alone, or snow alone, gets no bonus.
+- **Linear in each factor while the other holds steady.** Double the gust excess at a fixed snowfall and the blowing-snow bonus doubles. The unit tests check this.
+- **Faster than a straight line when both worsen together.** With both at 1 (severe), a bonus is worth c points. With both at 2, it is worth 4c. That compounding is the "worse together" effect.
+- **No cap**, same as everything else.
+- **Mixed precipitation:** a rain/snow mix counts its snow toward blowing snow and its rain toward flash flooding.
+- **The 14 single factors still add up to 100 at their benchmarks.** The bonuses are extra points on top.
+
+Some combinations were already built in before the bonuses: wind chill (wind × cold), heat index (heat × humidity), and the freezing-rain multiplier (precipitation × temperature).
+
+This is a deliberate change from the original "everything adds in a straight line" design, made on request: a blizzard should be worse than its wind and snow added up.
+
+### 2.7 Reported storms nearby: what actually happened
+
+Forecasts, models and even weather stations can miss a storm: a tornado path is a few hundred yards wide, and a station may be 10 miles away. So the score also counts what people actually saw. That means **NWS Local Storm Reports**, filed by trained spotters, police, emergency managers and NWS damage surveys, and fetched from the Iowa Environmental Mesonet archive. This applies to every day: right now (reports from the last 90 minutes), history, and looked-up dates.
+
+Each report within **15 miles** becomes "units" of severity, linear in its size:
+
+| Report | Units |
+|---|---|
+| Tornado | 4 + its EF rating (EF0 = 4, EF1 = 5 … EF5 = 9; unrated counts as EF0) |
+| Hail | its size in inches (1 in = 1, 2 in = 2) |
+| Wind gust (measured or estimated) | (mph − 40) ÷ 18 (58 mph = 1, 76 mph = 2) |
+| Wind damage (trees, wires, buildings) | 1 |
+| Flash flooding | 1 |
+| Other flooding | ½ |
+| Rain total | inches above 1 (3 in = 2) |
+| Snow total | (inches − 2) ÷ 4 (6 in = 1, 10 in = 2) |
+| Ice accumulation | inches ÷ ¼ |
+| Lightning damage, blizzard, dust storm, tropical storm | 1 |
+
+```
+points = 20 × Σ over kinds of report ( closeness × units of the strongest report of that kind )
+closeness = 1 − distance ÷ 15 mi        (1 at your location, 0 at 15 miles)
+```
+
+- **Linear and uncapped**, like everything else: twice the hail, or twice as close, gives twice the points. An EF-5 at your location adds 180.
+- **Counted once per kind:** the strongest report of each kind counts, so five reports of the same tornado count once. Different kinds add up, such as a tornado plus hail.
+- **Timing:** events (tornadoes, hail, wind, floods) count in the hour they happened. Totals (rain, snow, ice) count across the 12 hours around the report, matching the 12-hour snow and ice windows.
+- **Left out:** marine reports, waterspouts and funnel clouds that didn't touch down.
+- **On top of the 100:** these points are added on top of the 14 factors and the combination bonuses, and before the alert minimums.
+- **Examples:**
+  - An EF-1 touching down 3 miles away adds 20 × 0.8 × 5 = **80**.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **202 (Destructive)**: 92 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+- **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
+
+### 2.8 Why these weights (and the changes I made)
 
 I started from your weights for every factor group, then trimmed them about 10% to make room for hail:
 
@@ -199,7 +283,7 @@ Three changes:
 
 I also tried moving weight from sky cover to visibility (12 / 1 instead of 10 / 3). It moved the blizzard example by about 0.1 points, so I kept your weights. The precipitation multipliers (§2.4) were the right lever for making single hazards count.
 
-### 2.7 Physical limits (not caps)
+### 2.9 Physical limits (not caps)
 
 A few inputs cannot physically go past a certain point, so their factor can only go so high:
 
@@ -299,7 +383,9 @@ Each example lists only the factors that scored. Every other factor was below it
 | New snow (12 h) | 10 in | 0 → 6 | 1.667 | 2 | **3.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −4.0 mb | 1 → 6 | 0.600 | 2 | **1.2** |
-| **Impact Score** | | | | | **70.4 — Severe** with no alert. Under a Blizzard Warning: 75 + 70.4 ÷ 4 = **92.6** |
+| *14 factors* | | | | | *70.4* |
+| **Blowing snow bonus** | gusts 0.581 × snow (1.600 + 1.667) | 10 × gusts × snow | 0.581 × 3.267 = 1.899 | 10 | **+19.0** |
+| **Impact Score** | | | | | **89.4 — Severe** with no alert. Under a Blizzard Warning: 75 + 89.4 ÷ 4 = **97.4** |
 
 #### C. Light freezing rain, otherwise calm: 31 °F, wind 3 mph, 0.04 in/hr freezing rain
 
@@ -329,9 +415,12 @@ The same 0.04 in/hr falling as plain rain at 34 °F scores 14.4 (Calm).
 | New snow (12 h) | 16 in | 0 → 6 | **2.667** | 2 | **5.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −7.0 mb | 1 → 6 | **1.200** | 2 | **2.4** |
-| **Impact Score** | | | | | **111.6 — Extreme** |
+| *14 factors* | | | | | *111.6* |
+| **Blowing snow bonus** | gusts 1.279 × snow (3.000 + 2.667) | 10 × gusts × snow | **7.248** | 10 | **+72.5** |
+| **Storm winds bonus** | gusts 1.279 × thunder 0.083 | 6 × gusts × thunder | 0.107 | 6 | **+0.6** |
+| **Impact Score** | | | | | **184.7 — Violent** |
 
-Five factors are past their severe reference (s > 1). A linear, uncapped scale lets the score keep counting them, which is how it gets past 100. A Category 4 hurricane eyewall in the test suite scores about **227**.
+The 14 factors alone reach 112, because five of them are past their severe reference (s > 1) and an uncapped scale keeps counting them. Hurricane-force gusts on top of about 2 in/hr of snow plus 16 in of new snow make a near-total whiteout. The blowing-snow bonus multiplies those, adding 72 points. A Category 4 hurricane eyewall in the test suite scores about **248**, including 21 points of storm-wind and flash-flood bonuses.
 
 #### E. Anomaly: a warm, windy, wet December afternoon in mid-Michigan
 
@@ -363,9 +452,11 @@ With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Sc
 | New snow (12 h) | 9 in | 0 → 6 | 1.500 | 2 | **3.0** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −3.0 mb | 1 → 6 | 0.400 | 2 | **0.8** |
-| **Impact Score** | | | | | **65.5 — Rough**. Under a Winter Storm Warning: 75 + 65.5 ÷ 4 = **91.4** |
+| *14 factors* | | | | | *65.5* |
+| **Blowing snow bonus** | gusts 0.488 × snow (1.800 + 1.500) | 10 × gusts × snow | 1.611 | 10 | **+16.1** |
+| **Impact Score** | | | | | **81.6 — Severe**. Under a Winter Storm Warning: 75 + 81.6 ÷ 4 = **95.4** |
 
-Before hail was added (weights 22/20/9/6/10…), this storm scored 72.
+Before hail was added (weights 22/20/9/6/10…), this storm's factors added to 72.0, and 88.1 with the same bonus.
 
 #### G. Severe thunderstorm with 2 in (hen egg) hail: 78 °F, gusts 60 mph, heavy rain
 
@@ -381,9 +472,12 @@ Before hail was added (weights 22/20/9/6/10…), this storm scored 72.
 | Humidity | 66 °F dew point | 60 → 75 | 0.400 | 4 | **1.6** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | +2.0 mb | 1 → 6 | 0.200 | 2 | **0.4** |
-| **Impact Score** | | | | | **110.4 — Extreme**. A Severe Thunderstorm Warning gives 75 + 110.4 ÷ 4 = 102, lower than the weather, so it stays 110.4 |
+| *14 factors* | | | | | *110.4* |
+| **Storm winds bonus** | gusts 1.047 × thunder 1.417 | 6 × gusts × thunder | 1.483 | 6 | **+8.9** |
+| **Flash flooding bonus** | rain 1.333 × thunder 1.417 | 4 × rain × thunder | 1.889 | 4 | **+7.6** |
+| **Impact Score** | | | | | **126.9 — Extreme**. A Severe Thunderstorm Warning gives 75 + 126.9 ÷ 4 = 106.7, lower than the weather, so it stays 126.9 |
 
-Before hail was added, this storm's weather scored about 67 and the Warning held it at 75, three points above the snowstorm in example F.
+Before hail was added, this storm scored 83.2 (66.7 from its factors plus the same bonuses), below the snowstorm in example F (88.1).
 
 ---
 
@@ -401,6 +495,7 @@ All sources are free and need no API keys.
 | UV index, US AQI | Open-Meteo Air Quality API | |
 | Visibility forecast, pressure trend for the outlook, backup for everything | Open-Meteo Forecast API | Added because the NWS grid for this area has no visibility or pressure fields |
 | 30-year normals | Open-Meteo Archive API (ERA5) | Cached on the phone; downloaded about once a month per place |
+| Past station measurements, past NWS alerts | Iowa Environmental Mesonet (IEM), Iowa State University | Used for history and looked-up days |
 
 **Which source wins, for right now:**
 
@@ -409,6 +504,74 @@ All sources are free and need no API keys.
 3. Otherwise the Open-Meteo model.
 
 Feels-like is computed from the station's own temperature, humidity and wind with the NWS formulas.
+
+**The 7-day outlook** scores every hour for the next 168 hours from the forecasts alone, with the same formula. How far each forecast reaches decides where its numbers come from:
+
+| Factor | Source | How far ahead |
+|---|---|---|
+| Feels-like, wind, gusts, dew point, sky cover, thunder chance, precipitation type | NWS forecast grid | The whole week |
+| Precipitation rate, new snow, ice | NWS grid for about the first 3 days, then the Open-Meteo model. Model ice is the precipitation it forecasts as freezing rain or drizzle. | The whole week |
+| Pressure change | Open-Meteo model | The whole week |
+| Visibility | Open-Meteo model, **first 2 days only** | 2 days |
+| Air quality, UV | Open-Meteo Air Quality | About 4 days |
+
+- **Visibility stops after 2 days on purpose.** Further out, the model showed near-zero visibility in light snow (0.02 mi at 0.016 in/hr) and produced fog with no precipitation behind it. That would have added up to 10 points to those hours, so the app leaves it out.
+- **Past each limit the factor counts as 0.** Under the chart, the app says which factors stop and when.
+
+**How sure is the forecast? (the ± ranges)**
+
+A forecast can be confident or shaky, so the app also runs the same Impact formula on **five weather models' ensembles**. Each ensemble is many versions of one model's forecast, started from slightly different conditions:
+
+| Model | From | Runs |
+|---|---|---:|
+| GFS | US (NOAA) | 31 |
+| ECMWF | Europe | 51 |
+| ICON | Germany (DWD) | 40 |
+| GEM | Canada | 21 |
+| UKMO | UK (Met Office) | 18 |
+| **Total** | | **161** |
+
+Where the runs agree, the forecast is solid; where they scatter, it isn't. All five come from Open-Meteo's free ensemble service.
+
+- **Each model counts equally**, however many runs it has: every run is weighted 1 ÷ (that model's run count). Otherwise ECMWF's 51 runs would outvote UKMO's 18.
+- **What each run supplies:** temperature, humidity, wind, gusts, precipitation, snowfall, cloud cover and pressure. Thunder, visibility, ice, air quality, UV and alerts don't vary between runs, so they stay as in the main forecast. Runs don't say what type of precipitation falls, so each one goes by its own temperature, except freezing rain or sleet in the main forecast, which is kept.
+- **Gusts for ICON and GEM**, which don't provide them: each run's gusts are its own wind times the main forecast's gust factor for that hour (gust ÷ wind, kept between 1 and 2.5).
+- **The likely range:** take the runs' weighted 10th, 50th and 90th percentile scores and lay that spread around the app's own score:
+
+  ```
+  likely low  = score − (p50 − p10)        (never below 0)
+  likely high = score + (p90 − p50)        (no cap)
+  ±           = half of (likely high − likely low)
+  ```
+
+  The range always contains the number shown. It stays lopsided when the forecast is, e.g. "probably 45, but a lot more snow is possible".
+- **A day's ± (on its tile and in its panel)** uses each run's own worst hour that day. It therefore includes uncertainty about *when* the worst hour comes, and can be wider than the range for any one hour.
+- **The day panel** names the factor the runs disagree about most at the day's peak, and shows **what each model says**: the median of that model's own runs' worst hour that day, e.g. "GEM 35 · UKMO 34 · ICON 19 · GFS 18 · ECMWF 16". When the models split like that, the day is genuinely uncertain.
+- **The main number doesn't come from the ensembles.** It comes from the NWS forecast, which is itself built by blending many models (the National Blend of Models), with Open-Meteo's best-match model filling gaps. The ensembles only measure how sure that number is.
+- **Download:** the ensembles are about 1.3 MB, so they're downloaded at most every 6 hours and kept in the browser's larger storage (IndexedDB). "Now" has no range, because it is observed.
+
+**History: every day's peak and low**
+
+The app rebuilds past days hour by hour and scores every hour with the same formula, so a day is recorded even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
+
+- **Sources, in order of trust:**
+  1. **What the nearest weather station measured**, for every hour it has: temperature, humidity, wind, gusts, visibility, rain-gauge amount, reported precipitation type and intensity, thunder, pressure and clouds. These come from the Iowa Environmental Mesonet (IEM) archive of airport reports.
+  2. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past air quality and UV.
+- **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
+- **NWS storm reports count too** (§2.7): tornadoes, hail, wind damage and measured gusts, flooding, and rain/snow/ice totals within 15 miles. A day when a tornado touched down nearby scores far higher than one with just a warning.
+- **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in, so its peak is 100 + 52.7 ÷ 4 = **113 (Extreme)**; the weather alone, including 17.5 hail points, scored 52.7.
+- **Limits:** some small automated stations (AWOS, like Caro) can't detect thunder, and a station can miss a storm a few miles away. That's another reason the alert minimums matter.
+- **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.
+- **Kept indefinitely on the phone:**
+  - The newest 60 days keep every detail.
+  - Older days keep a compact record of about 0.4 KB: peak and low with their times, hours per band, the top 3 factors at the peak, and the 24 hourly scores. Ten years of days is about 1.5 MB.
+- **Looking up any day:** the date picker on the history card covers any date from January 1, 1940 to a week from today.
+  - **Today and the next 7 days** open that day's forecast panel.
+  - **Days saved on the phone** show their saved record.
+  - **Any other past date** is rebuilt hour by hour the same way history is: the nearest station's measurements where it has them, plus past NWS alerts as minimums. The rest comes from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today). The archive has no visibility, and air quality and UV exist only from about 2022; anything missing counts as 0 and is marked.
+  - Examples at the default location: **June 10, 2026** (tornado warning) scores **75 (Severe)**. The Great Blizzard of **January 26, 1978** scores **142 (Extreme)** from the archive alone, because the station's records don't go back that far.
+  - Looked-up days are cached on the phone, but they aren't added to the daily history.
+- **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
 **Precipitation rate:**
 
@@ -421,6 +584,9 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 | Moderate | 0.20 in/hr | 0.01 in/hr | 0.05 in/hr |
 | Heavy | 0.40 in/hr | 0.02 in/hr | 0.10 in/hr |
 
+- **More than one kind in an hour** (e.g. light snow and rain): the single most dangerous one counts, judged by rate × its type multiplier. One kind's rate is never combined with another kind's multiplier.
+- **"Unknown precipitation"** (UP, reported by automated stations that can't tell the type) counts as light, 0.02 in/hr. It's ignored when another kind is also reported, and on its own its type is guessed from the temperature.
+
 **If a source fails**, the app still scores everything that loaded. Each factor with no data is marked *missing* and contributes 0 Impact points. Its row says which source failed and why.
 
 ---
@@ -429,6 +595,9 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 
 - **Two different datasets.** "Normal" comes from the ERA5 reanalysis, a smoothed 9–31 km model of the past, while "now" comes from a station or the NWS forecast. Reanalysis gusts in particular run higher than station gusts on calm days. This can add a few Anomaly points, read as "calmer than normal", on quiet days.
 - **Precipitation rate** comes from NWS forecast blocks unless a station is reporting precipitation, so a passing shower can be smoothed out.
-- **Anomaly is for this hour only.** The 24-hour chart shows the Impact Score.
-- **Hail size is the warning's worst case.** A Severe Thunderstorm Warning states the largest hail expected anywhere in its area, so the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations.
+- **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
+- **The ± ranges only reflect what the ensembles vary.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 161 runs; uncertainty in thunder, visibility, ice and air quality is not counted. Ensembles can also be over- or under-confident. Using five models reduces, but doesn't remove, that risk.
+- **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
+- **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 72 points. If that feels too strong, lower its c in `COMBINATIONS`.
+- **Hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations. Hail that was actually reported nearby also counts under storm reports (§2.7).
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

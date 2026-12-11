@@ -4,12 +4,15 @@
 // engine for now and for each of the next 24 hours, and explains gaps.
 
 import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL } from './scoring.js';
+import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
   omSumBetween, pressureChange3h, precipTypeFromWmo, localParts,
 } from './data.js';
 
 const HOUR = 3600e3;
+export const OUTLOOK_HOURS = 168; // 7 days
+export const MODEL_VISIBILITY_HOURS = 48;
 const FRESH_OBS_MS = 90 * 60e3;
 const GRID = 'NWS forecast grid';
 const OM = 'Open-Meteo model';
@@ -18,7 +21,11 @@ const AQ = 'Open-Meteo air quality';
 export const SOURCE_NAMES = {
   nws: 'NWS location lookup', grid: 'NWS forecast grid', obs: 'NWS station observation',
   alerts: 'NWS alerts', om: 'Open-Meteo forecast', aq: 'Open-Meteo air quality', climo: 'Open-Meteo 30-year archive',
+  ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
+  pastObs: 'Past station measurements (IEM)', pastAlerts: 'Past NWS alerts (IEM)',
+  stormReports: 'NWS storm reports (IEM)',
 };
+export const HISTORY_DAYS = 30;
 
 // Which sources can supply each Impact factor (used to explain gaps).
 const FACTOR_SOURCES = {
@@ -31,7 +38,7 @@ const FACTOR_SOURCES = {
 const FACTOR_FIELD = {
   thermal: 'feelsLikeF', precip: 'precipRateIn', gust: 'gustMph', wind: 'windMph', visibility: 'visibilityMi',
   thunder: 'thunderPct', hail: 'hailIn', ice: 'ice12hIn', snow: 'snow12hIn', airQuality: 'aqi', humidity: 'dewPointF',
-  uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb',
+  uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb', stormReports: 'stormReports',
 };
 
 function first(...candidates) {
@@ -50,8 +57,39 @@ function windowLabel(src, w) {
   return w && w.coverage < 0.9 ? `${src} (${Math.round(w.coverage * 12)} of 12 h available)` : src;
 }
 
-/** Conditions at time t from forecast sources only (used for the 24-h outlook). */
-export function forecastConditions(snap, t) {
+/** Prefer the NWS grid's window total when it covers most of the 12 h, else the model's. */
+function windowAmount(gridW, omW, omWhat) {
+  const pick = (w, name) => (w ? { amount: w.amount, src: windowLabel(name, w) } : null);
+  const omName = omWhat ? `${OM} (${omWhat})` : OM;
+  if (gridW && gridW.coverage >= 0.75) return pick(gridW, GRID);
+  if (omW && omW.coverage >= 0.75) return pick(omW, omName);
+  return pick(gridW, GRID) || pick(omW, omName);
+}
+
+/** Model precipitation that falls as freezing rain or drizzle (WMO codes 56, 57, 66, 67) between t0 and t1. */
+function omFreezingSumBetween(om, t0, t1) {
+  if (!om || !om.precipitation || !om.weather_code) return null;
+  let sum = 0, n = 0;
+  if (om.index && t0 % HOUR === 0 && t1 % HOUR === 0) {
+    for (let t = t0 + HOUR; t <= t1; t += HOUR) {
+      const i = om.index.get(t);
+      if (i === undefined || om.precipitation[i] == null) continue;
+      n++;
+      if ([56, 57, 66, 67].includes(om.weather_code[i])) sum += om.precipitation[i];
+    }
+    return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+  }
+  for (let i = 0; i < om.times.length; i++) {
+    const end = om.times[i], start = end - HOUR;
+    if (start < t0 || end > t1 || om.precipitation[i] == null) continue;
+    n++;
+    if ([56, 57, 66, 67].includes(om.weather_code[i])) sum += om.precipitation[i];
+  }
+  return n ? { amount: sum, coverage: n / ((t1 - t0) / HOUR) } : null;
+}
+
+/** Conditions at time t from forecast sources only (used for the 7-day outlook). */
+export function forecastConditions(snap, t, span = HOUR) {
   const { grid, om, aq } = snap;
   const src = {};
   const set = (key, pair) => { src[key] = pair[1]; return pair[0]; };
@@ -68,7 +106,10 @@ export function forecastConditions(snap, t) {
     [gridValueAt(grid, 'apparentTemperature', t), GRID],
     [omT != null ? feelsLikeF(omT, omRH, omW) : null, OM],
   ));
-  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [omValueAt(om, 'visibility', t), OM]));
+  // Model visibility is only trusted for the first 2 days: further out it shows
+  // near-zero visibility in light snow and invents fog (see METHODOLOGY.md §5).
+  const modelVisOk = t - (snap.fetchedAt ?? t) <= MODEL_VISIBILITY_HOURS * HOUR;
+  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omValueAt(om, 'visibility', t) : null, OM]));
   const skyPct = set('skyPct', first([gridValueAt(grid, 'skyCover', t), GRID], [omValueAt(om, 'cloud_cover', t), OM]));
 
   const gw = gridWeatherAt(grid, t);
@@ -95,31 +136,23 @@ export function forecastConditions(snap, t) {
     if (code != null) { thunderPct = code >= 95 ? 100 : 0; src.thunderPct = `${OM} (storm yes/no)`; }
   }
 
+  // 12-hour accumulations around t. NWS only forecasts amounts ~3 days out, so
+  // past that (or where it covers too little of the window) use the model.
   const t0 = t - 6 * HOUR, t1 = t + 6 * HOUR;
-  const iceW = gridAmountBetween(grid, 'iceAccumulation', t0, t1);
-  const ice12hIn = iceW ? iceW.amount : null;
-  src.ice12hIn = iceW ? windowLabel(GRID, iceW) : null;
-  const snowG = gridAmountBetween(grid, 'snowfallAmount', t0, t1);
-  const snowO = snowG ? null : omSumBetween(om, 'snowfall', t0, t1);
-  const snow12hIn = (snowG || snowO)?.amount ?? null;
-  src.snow12hIn = snowG ? windowLabel(GRID, snowG) : snowO ? windowLabel(OM, snowO) : null;
-  const pG = gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1);
-  const pO = pG ? null : omSumBetween(om, 'precipitation', t0, t1);
-  const precip12hIn = (pG || pO)?.amount ?? null;
-  src.precip12hIn = pG ? windowLabel(GRID, pG) : pO ? windowLabel(OM, pO) : null;
+  const ice = windowAmount(gridAmountBetween(grid, 'iceAccumulation', t0, t1), omFreezingSumBetween(om, t0, t1), 'freezing-rain amount');
+  const snow = windowAmount(gridAmountBetween(grid, 'snowfallAmount', t0, t1), omSumBetween(om, 'snowfall', t0, t1));
+  const pcp = windowAmount(gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1), omSumBetween(om, 'precipitation', t0, t1));
+  const ice12hIn = ice?.amount ?? null;
+  src.ice12hIn = ice?.src ?? null;
+  const snow12hIn = snow?.amount ?? null;
+  src.snow12hIn = snow?.src ?? null;
+  const precip12hIn = pcp?.amount ?? null;
+  src.precip12hIn = pcp?.src ?? null;
 
   // Hail: the largest size stated by an NWS alert in effect at this hour.
-  let hailIn = null;
-  if (snap.alerts) {
-    hailIn = 0;
-    src.hailIn = 'NWS alerts (none expects hail)';
-    for (const a of snap.alerts) {
-      if (a.maxHailSizeIn > hailIn && alertActiveAt(a, t)) {
-        hailIn = a.maxHailSizeIn;
-        src.hailIn = `${a.event} (expects hail up to ${a.maxHailSizeIn} in)`;
-      }
-    }
-  }
+  const hz = hailFromAlerts(snap.alerts, t, 'NWS alerts', span);
+  const hailIn = hz.size;
+  src.hailIn = hz.src;
 
   const aqi = set('aqi', first([omValueAt(aq?.series, 'us_aqi', t), AQ]));
   const uvIndex = set('uvIndex', first([omValueAt(aq?.series, 'uv_index', t), AQ]));
@@ -136,9 +169,35 @@ export function forecastConditions(snap, t) {
   };
 }
 
+/** Largest hail size stated by an alert in effect at t: { size, src }. Size 0 when none; null when alerts are unknown. */
+function hailFromAlerts(alerts, t, what = 'NWS alerts', span = HOUR) {
+  if (!alerts) return { size: null, src: null };
+  let best = { size: 0, src: `${what} (none expects hail)` };
+  for (const a of alerts) {
+    if (a.maxHailSizeIn > best.size && alertActiveAt(a, t, span)) best = { size: a.maxHailSizeIn, src: `${a.event} (expects hail up to ${a.maxHailSizeIn} in)` };
+  }
+  return best;
+}
+
+/** A station's hail report → { size, src }: its measured size, else penny size (small hail: below the onset). Null when none. */
+function stationHail(hail, sizeIn, label) {
+  if (!hail) return null;
+  const size = sizeIn ?? (hail === 'small' ? 0.25 : HAIL.unsizedReportIn);
+  return {
+    size,
+    src: sizeIn != null ? `${label} reports ${size} in hail`
+      : hail === 'small' ? `${label} reports small hail` : `${label} reports hail, size not given (counted as ¾ in)`,
+  };
+}
+
+/** Use this hail size if it is the largest so far. */
+function takeHail(c, src, h) {
+  if (h && h.size != null && (c.hailIn == null || h.size > c.hailIn)) { c.hailIn = h.size; src.hailIn = h.src; }
+}
+
 /** Conditions right now: the forecast for this hour, overridden by a fresh station report where one exists. */
 export function currentConditions(snap, now) {
-  const base = forecastConditions(snap, now);
+  const base = forecastConditions(snap, now, 0);
   const c = { ...base.conditions };
   const src = { ...base.src };
   let precip12hIn = base.extra.precip12hIn;
@@ -183,20 +242,13 @@ export function currentConditions(snap, now) {
     }
     if (obs.precipTypes.length) { c.precipTypes = obs.precipTypes; src.precipTypes = label; }
     if (obs.thunder) { c.thunderPct = 100; c.thunderNow = true; src.thunderPct = `${label} reports thunder`; }
-    // Hail reported at the station: its measured size, else penny size (small hail: below the onset).
-    if (obs.hail) {
-      const size = obs.hailSizeIn ?? (obs.hail === 'small' ? 0.25 : HAIL.unsizedReportIn);
-      if (c.hailIn == null || size > c.hailIn) {
-        c.hailIn = size;
-        src.hailIn = obs.hailSizeIn != null ? `${label} reports ${size} in hail`
-          : obs.hail === 'small' ? `${label} reports small hail` : `${label} reports hail, size not given (counted as ¾ in)`;
-      }
-    } else if (c.hailIn == null) {
-      c.hailIn = 0; src.hailIn = `${label} (no hail reported)`;
-    }
+    takeHail(c, src, stationHail(obs.hail, obs.hailSizeIn, label) ?? (c.hailIn == null ? { size: 0, src: `${label} (no hail reported)` } : null));
     const pc = pressureChange3h(snap.obsList.filter((o) => now - o.time <= 4 * HOUR));
     if (pc) { c.pressureChange3hMb = pc.change; src.pressureChange3hMb = `Station ${snap.station.id} pressure trend`; }
   }
+
+  c.stormReports = reportsForNow(snap.stormReports, now);
+  if (c.stormReports) src.stormReports = SOURCE_NAMES.stormReports;
 
   return {
     conditions: c,
@@ -212,6 +264,22 @@ export function currentConditions(snap, now) {
   };
 }
 
+/** Where a factor's value came from, given a conditions source map. */
+function sourceFor(f, src) {
+  let s = src[FACTOR_FIELD[f.key]] || null;
+  if (s && f.key === 'precip' && src.precipTypes && f.value > 0) s += ` · type: ${src.precipTypes}`;
+  return s;
+}
+
+/** Why a factor has no value in a forecast hour. */
+function forecastGapReason(snap, key) {
+  const failed = errorFor(snap, FACTOR_SOURCES[key]);
+  if (!failed.startsWith('none of')) return failed;
+  if (key === 'visibility') return 'Not forecast this far ahead: the model\'s visibility is only used for the first 2 days.';
+  if (key === 'airQuality' || key === 'uv') return 'Not forecast this far ahead: the air-quality and UV forecast reaches about 4 days.';
+  return 'Not forecast for this hour.';
+}
+
 function errorFor(snap, sources) {
   const e = snap.errors || {};
   const msgs = [];
@@ -224,16 +292,230 @@ function errorFor(snap, sources) {
 }
 
 /**
+ * One ensemble member's version of the forecast at hour t. The member supplies
+ * what the ensemble forecasts (temperature, humidity, wind, gusts, precipitation,
+ * snowfall, cloud, pressure); everything else (thunder, visibility, ice, air
+ * quality, UV, alerts) stays as in the main forecast, so the spread reflects
+ * the weather the members disagree about.
+ */
+function memberConditions(snap, det, m, t) {
+  const idx = m.idx;
+  const i = idx.get(t);
+  if (i === undefined || m.t?.[i] == null) return null;
+  const T = m.t[i], RH = m.rh?.[i], W = m.w?.[i];
+  let G = m.g?.[i];
+  if (G == null && W != null) {
+    // Models without gusts (ICON, GEM): the member's wind × the main forecast's gust factor for this hour.
+    const factor = det.windMph >= 3 && det.gustMph != null ? Math.min(2.5, Math.max(1, det.gustMph / det.windMph)) : 1.5;
+    G = W * factor;
+  }
+  if (G != null && W != null && G < W) G = W;
+  const jEnd = idx.get(t + HOUR);              // precipitation is for the hour ending at the stamp
+  const rate = jEnd !== undefined ? m.p?.[jEnd] : null;
+  let snow = 0, n = 0;
+  for (let k = -5; k <= 6; k++) {               // 12-h window [t−6h, t+6h)
+    const j = idx.get(t + k * HOUR);
+    if (j !== undefined && m.s?.[j] != null) { snow += m.s[j]; n++; }
+  }
+  const j3 = idx.get(t - 3 * HOUR);
+  const dp = j3 !== undefined && m.pr?.[i] != null && m.pr?.[j3] != null ? m.pr[i] - m.pr[j3] : det.pressureChange3hMb;
+  // Members don't say what type falls: keep icy types from the main forecast, otherwise go by the member's temperature.
+  const icy = (det.precipTypes || []).filter((x) => x === 'freezingRain' || x === 'sleet');
+  return {
+    ...det,
+    tempF: T, dewPointF: dewPointFromRh(T, RH) ?? det.dewPointF, feelsLikeF: feelsLikeF(T, RH, W ?? det.windMph),
+    windMph: W ?? det.windMph, gustMph: G ?? det.gustMph,
+    precipRateIn: rate ?? det.precipRateIn, precipTypes: icy,
+    snow12hIn: n >= 8 ? snow : det.snow12hIn,
+    skyPct: m.c?.[i] ?? det.skyPct, pressureChange3hMb: dp,
+  };
+}
+
+/** Members' Impact scores at hour t (NaN where a member has no data). */
+function memberScores(snap, det, t) {
+  if (!snap.ens) return null;
+  return snap.ens.members.map((m) => {
+    const c = memberConditions(snap, det, m, t);
+    return c ? computeImpact(c, { at: t, span: HOUR }).score : NaN;
+  });
+}
+
+/** Which factor the members disagree about most at hour t (largest 10th→90th percentile spread in points). */
+function mostUncertainFactor(snap, det, t) {
+  if (!snap.ens) return null;
+  const byKey = new Map();
+  for (const m of snap.ens.members) {
+    const c = memberConditions(snap, det, m, t);
+    if (!c) continue;
+    for (const f of computeImpact(c, { at: t, span: HOUR }).factors) {
+      if (!byKey.has(f.key)) byKey.set(f.key, { label: f.label, pts: [], w: [] });
+      byKey.get(f.key).pts.push(f.points);
+      byKey.get(f.key).w.push(m.weight);
+    }
+  }
+  let best = null;
+  for (const [key, { label, pts, w }] of byKey) {
+    const lo = weightedPercentile(pts, w, 10), hi = weightedPercentile(pts, w, 90);
+    if (hi - lo >= 1 && (!best || hi - lo > best.hi - best.lo)) best = { key, label, lo, hi };
+  }
+  return best;
+}
+
+/**
+ * Storm reports that belong to hour [t, t+1h): events (tornado, hail, wind,
+ * flooding) that happened in that hour, and totals (rain, snow, ice) reported
+ * within the 12-hour window around it, matching the 12-h snow and ice windows.
+ */
+export function reportsForHour(reports, t) {
+  if (!Array.isArray(reports)) return undefined;
+  return reports.filter((r) => (r.total ? r.t >= t - 6 * HOUR && r.t < t + 6 * HOUR : r.t >= t && r.t < t + HOUR));
+}
+
+/** Storm reports for right now: events in the last 90 minutes (reports lag a little), totals in the last 6 hours. */
+function reportsForNow(reports, now) {
+  if (!Array.isArray(reports)) return undefined;
+  return reports.filter((r) => r.t <= now && r.t >= now - (r.total ? 6 * HOUR : 1.5 * HOUR));
+}
+
+/** Keep only what the screen shows from a factor row (stored reports stay small). */
+function slimFactor(f, src, reason) {
+  return {
+    key: f.key, label: f.label, weight: f.weight, combo: f.combo || undefined, extra: f.extra || undefined, missing: f.missing,
+    points: f.points, s: f.s, display: f.display, scaleNote: f.scaleNote,
+    // the numbers "Show the math" needs
+    value: f.value, onset: f.onset, reference: f.reference, multiplier: f.multiplier, precipType: f.precipType,
+    hailIn: f.hailIn, a: f.a, b: f.b, reports: f.reports,
+    source: f.missing ? undefined : sourceFor(f, src) || undefined,
+    reason: f.missing ? (f.combo ? f.reason : reason(f.key)) : undefined,
+  };
+}
+
+export const dayKeyOf = (t, tz) => { const p = localParts(t, tz); return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`; };
+
+/**
+ * Rebuild each of the last 30 days hour by hour from the model's record of the
+ * past (Open-Meteo past days) and past air quality, scored with the same
+ * formula. Past alerts aren't available, so history has no alert floors.
+ */
+/**
+ * Score every hour from fromT to toT with the same formula and summarise each
+ * local day: peak (with full breakdown), low, hours per band, and a compact
+ * hourly record. Used for history and for looking up any past date.
+ */
+/**
+ * Lay what the station measured in hour t over the model's conditions: the
+ * station wins for everything it reports. No gust reported means no gusts.
+ * Measured "no rain" beats the model's rain; a station without a rain gauge
+ * leaves the model's amount.
+ */
+function applyPastObs(fc, ob, prevOb, label) {
+  const c = fc.conditions, src = fc.src;
+  const take = (key, v) => { if (v != null && Number.isFinite(v)) { c[key] = v; src[key] = label; } };
+  take('tempF', ob.tempF);
+  take('dewPointF', ob.dewPointF);
+  take('windMph', ob.windMph);
+  if (ob.windMph != null) take('gustMph', Math.max(ob.gustMph ?? ob.windMph, ob.windMph));
+  take('visibilityMi', ob.visibilityMi);
+  take('skyPct', ob.skyPct);
+  if (src.tempF === label) {
+    const rh = ob.rh ?? (c.dewPointF != null ? rhFromDewPoint(c.tempF, c.dewPointF) : null);
+    c.feelsLikeF = feelsLikeF(c.tempF, rh, c.windMph);
+    src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
+  }
+  if (ob.precipIn != null) {
+    c.precipRateIn = Math.max(ob.precipIn, ob.impliedRateIn || 0);
+    src.precipRateIn = `${label}, rain gauge${ob.impliedRateIn > ob.precipIn ? ' and reported intensity' : ''}`;
+  } else if (ob.impliedRateIn > (c.precipRateIn ?? 0)) {
+    c.precipRateIn = ob.impliedRateIn;
+    src.precipRateIn = `${label}, reported intensity`;
+  }
+  if (ob.types?.length) { c.precipTypes = ob.types; src.precipTypes = label; }
+  if (ob.thunder) { c.thunderPct = 100; src.thunderPct = `${label} reported thunder`; }
+  if (ob.pressureMb != null && prevOb?.pressureMb != null) {
+    c.pressureChange3hMb = ob.pressureMb - prevOb.pressureMb;
+    src.pressureChange3hMb = `${label} pressure trend`;
+  }
+}
+
+export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for this hour.', beforeDay = null } = {}) {
+  const days = new Map();
+  const obsLabel = snap.pastObsStation ? `Station ${snap.pastObsStation} (measured)` : 'Station (measured)';
+  for (let t = Math.ceil(fromT / HOUR) * HOUR; t < toT; t += HOUR) {
+    const day = dayKeyOf(t, tz);
+    if (beforeDay && day >= beforeDay) continue;
+    const fc = forecastConditions(snap, t);
+    const ob = snap.pastObs?.get(t);
+    if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
+    fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same minimums as live ones
+    if (snap.pastAlerts) {
+      const hz = hailFromAlerts(snap.pastAlerts, t, 'Past NWS alerts');
+      fc.conditions.hailIn = hz.size; fc.src.hailIn = hz.src;
+    }
+    if (ob) takeHail(fc.conditions, fc.src, stationHail(ob.hail, null, obsLabel));
+    fc.conditions.stormReports = reportsForHour(snap.stormReports, t);
+    if (fc.conditions.stormReports) fc.src.stormReports = SOURCE_NAMES.stormReports;
+    const r = computeImpact(fc.conditions, { at: t, span: HOUR });
+    if (r.missing.includes('thermal')) continue; // no data for this hour
+    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
+    const d = days.get(day);
+    d.n++;
+    d.last = t;
+    if (ob) d.measured++;
+    // Compact hourly record (for zooming into a day): time, score, band, top 3 factors as [key, points].
+    d.hourly.push({
+      t, s: Math.round(r.score * 10) / 10, b: r.band.key,
+      top: r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
+        .map((f) => [f.key, Math.round(f.points * 10) / 10]),
+      ...(r.floorApplied ? { f: r.floor.alert.event } : {}),
+    });
+    d.counts[r.band.key] = (d.counts[r.band.key] || 0) + 1;
+    if (!d.peak || r.score > d.peak.r.score) d.peak = { t, r, fc };
+    if (!d.low || r.score < d.low.score) d.low = { t, score: r.score, band: r.band.key };
+  }
+  return [...days.values()].filter((d) => d.n >= 20).map((d) => ({
+    day: d.day, hours: d.n, counts: d.counts, measuredHours: d.measured,
+    // NWS watches, warnings and advisories that covered any part of the day
+    alerts: (snap.pastAlerts || []).filter((a) => Date.parse(a.onset) < d.last + HOUR && Date.parse(a.ends) > d.first)
+      .map((a) => ({ event: a.event, onset: a.onset, ends: a.ends })),
+    // storm reports within the radius during the day (what actually happened)
+    reports: (snap.stormReports || []).filter((rp) => rp.t >= d.first && rp.t < d.last + HOUR)
+      .map((rp) => ({ t: rp.t, kind: rp.kind, typetext: rp.typetext, magnitude: rp.magnitude, ef: rp.ef, distanceMi: rp.distanceMi, dir: rp.dir, place: rp.place })),
+    peak: {
+      t: d.peak.t, hour: localParts(d.peak.t, tz).h, score: d.peak.r.score, raw: d.peak.r.raw, band: d.peak.r.band.key,
+      floor: d.peak.r.floorApplied ? { floor: d.peak.r.floor.floor, event: d.peak.r.floor.alert.event, lifted: d.peak.r.floor.lifted } : null,
+      factors: d.peak.r.factors.map((f) => slimFactor(f, d.peak.fc.src, reason)),
+    },
+    low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
+    hourly: d.hourly,
+  }));
+}
+
+/**
+ * Rebuild the past days the snapshot covers from the model's record of the
+ * past (Open-Meteo past days) and past air quality. Past alerts aren't
+ * available, so history has no alert floors.
+ */
+function buildHistory(snap, now, tz) {
+  if (!snap.om) return [];
+  const h0 = Math.floor(now / HOUR) * HOUR;
+  // Every past hour the snapshot has (3 days on a normal refresh, up to 92 when filling gaps).
+  const first = Math.max(snap.om.times[0], h0 - 93 * 24 * HOUR);
+  const reason = (key) => {
+    const failed = errorFor(snap, FACTOR_SOURCES[key]);
+    return failed.startsWith('none of') ? 'No record for this hour.' : failed;
+  };
+  return scoreDays(snap, tz, first, h0, { reason, beforeDay: dayKeyOf(now, tz) });
+}
+
+/**
  * Build everything the screen needs. Plain JSON (safe to store for offline use).
  */
 export function buildReport(snap, now = Date.now()) {
   const cur = currentConditions(snap, now);
   const impact = computeImpact(cur.conditions, { at: now });
   for (const f of impact.factors) {
-    const field = FACTOR_FIELD[f.key];
-    f.source = cur.src[field] || null;
-    if (f.key === 'precip' && cur.src.precipTypes && f.value > 0) f.source += ` · type: ${cur.src.precipTypes}`;
-    if (f.missing) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
+    f.source = sourceFor(f, cur.src);
+    if (f.missing && !f.combo) f.reason = errorFor(snap, FACTOR_SOURCES[f.key]);
   }
 
   // Anomaly
@@ -253,25 +535,66 @@ export function buildReport(snap, now = Date.now()) {
   anomaly.noClimatology = NO_CLIMATOLOGY;
   anomaly.localHour = lp.h;
 
-  // 24-hour outlook (next 24 whole hours)
+  // 7-day outlook (next 168 whole hours)
   const h0 = Math.floor(now / HOUR) * HOUR;
   const hourly = [];
-  for (let i = 1; i <= 24; i++) {
+  const dayPeak = new Map(); // day -> { t, r, fc, hours: [index] } of its highest-scoring forecast hour
+  const membersByHour = [];
+  for (let i = 1; i <= OUTLOOK_HOURS; i++) {
     const t = h0 + i * HOUR;
     const fc = forecastConditions(snap, t);
-    const r = computeImpact(fc.conditions, { at: t });
+    const r = computeImpact(fc.conditions, { at: t, span: HOUR });
+    const ms = memberScores(snap, fc.conditions, t);
+    membersByHour.push(ms);
+    const range = ms ? likelyRange(r.score, ms, snap.ens.members.map((m) => m.weight)) : null;
     const top = r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
       .map((f) => ({ key: f.key, label: f.label, points: f.points }));
+    const lp2 = localParts(t, tz);
     hourly.push({
-      t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
+      t, hour: lp2.h, day: `${lp2.y}-${String(lp2.m).padStart(2, '0')}-${String(lp2.d).padStart(2, '0')}`,
+      score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { level: r.floor.level, event: r.floor.alert.event } : null,
       missing: r.missing, top,
+      ...(range ? { lo: range.lo, hi: range.hi, pm: range.plusMinus } : {}),
     });
+    const day = hourly[hourly.length - 1].day;
+    if (!dayPeak.has(day)) dayPeak.set(day, { t, r, fc, hours: [] });
+    const dp = dayPeak.get(day);
+    dp.hours.push(i - 1);
+    if (r.score > dp.r.score) Object.assign(dp, { t, r, fc });
   }
+
+  // Full breakdown of each day's peak hour, so the app can explain the day's score.
+  const days = [...dayPeak.entries()].map(([day, { t, r, fc, hours }]) => {
+    // Uncertainty of the day's peak: each member's own worst hour that day.
+    let range = null, driver = null, models = null;
+    if (snap.ens) {
+      const peaks = snap.ens.members.map((_, j) => Math.max(...hours.map((h) => membersByHour[h]?.[j]).filter(Number.isFinite)));
+      const weights = snap.ens.members.map((m) => m.weight);
+      range = likelyRange(r.score, peaks.map((v) => (Number.isFinite(v) ? v : NaN)), weights);
+      driver = mostUncertainFactor(snap, fc.conditions, t);
+      // What each model says: the median of its own members' worst hour that day.
+      models = snap.ens.models.map((md) => {
+        const own = peaks.filter((v, j) => snap.ens.members[j].model === md.key && Number.isFinite(v));
+        return own.length ? { key: md.key, label: md.label, from: md.from, median: weightedPercentile(own, null, 50), n: own.length } : null;
+      }).filter(Boolean).sort((a, b) => b.median - a.median);
+    }
+    return {
+      day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
+      floor: r.floorApplied ? { floor: r.floor.floor, level: r.floor.level, event: r.floor.alert.event, lifted: r.floor.lifted } : null,
+      factors: r.factors.map((f) => slimFactor(f, fc.src, (key) => forecastGapReason(snap, key))),
+      ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n, models: snap.ens.models.length } } : {}),
+      ...(driver ? { driver } : {}),
+      ...(models && models.length ? { models } : {}),
+    };
+  });
 
   const alerts = (snap.alerts || []).map((a) => ({
     event: a.event, headline: a.headline, severity: a.severity, onset: a.onset || a.effective, ends: a.ends || a.expires,
     activeNow: impactAlertActive(a, now),
+    // the tags that set its minimum and hail size
+    damageThreat: a.damageThreat ?? undefined, tornadoDamageThreat: a.tornadoDamageThreat ?? undefined,
+    tornadoDetection: a.tornadoDetection ?? undefined, maxHailSizeIn: a.maxHailSizeIn ?? undefined,
   }));
 
   const sources = Object.keys(SOURCE_NAMES).filter((k) => k !== 'nws').map((k) => ({
@@ -282,11 +605,14 @@ export function buildReport(snap, now = Date.now()) {
 
   return {
     version: 1,
+    days,
+    history: buildHistory(snap, now, tz),
     generatedAt: now,
     location: {
       lat: snap.lat, lon: snap.lon,
       label: snap.place?.city ? `${snap.place.city}, ${snap.place.state}` : `${snap.lat.toFixed(3)}, ${snap.lon.toFixed(3)}`,
-      office: snap.place?.office || null, station: snap.station || null, timeZone: tz,
+      office: snap.place?.office || null, station: snap.station || null, timeZone: tz, state: snap.place?.state || null,
+      nearestStation: snap.station?.id || snap.stationList?.[0]?.id || null,
     },
     impact, anomaly, hourly, alerts, sources,
     conditions: cur.conditions,

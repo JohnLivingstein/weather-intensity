@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, fmt } from './scoring.js';
 
 export const MINUS = '−';
 
@@ -145,8 +145,14 @@ export function sVerdict(s) {
  * @returns {{status:'scoring'|'zero'|'missing', steps:{label:string,text:string,math?:boolean}[], verdict:string, scale?:{s:number,start:string,severe:string}}}
  */
 export function explainImpactFactor(f) {
+  if (f.combo) return explainCombo(f);
+  if (f.extra) return explainReports(f);
   if (f.missing) {
     return { status: 'missing', steps: [], verdict: 'No data right now, so it counts as 0 until data comes back.' };
+  }
+  if (f.value == null || f.onset == null || f.reference == null) {
+    // Days saved on the phone before version 20 kept only the result.
+    return { status: f.points > 0 ? 'scoring' : 'zero', steps: [], verdict: `${f.scaleNote ? `${f.scaleNote}. ` : ''}Saved before the step-by-step view, so only its points were kept: s = ${fixed(f.s, 3)}, points = ${fixed(f.points, 2)}.` };
   }
   const unit = UNIT[f.key] || ((x) => x);
   const d = f.key === 'precip' ? 3 : f.key === 'hail' ? 4 : 2; // hail: size² needs 4 places (1.75² = 3.0625)
@@ -173,6 +179,52 @@ export function explainImpactFactor(f) {
     scale: { s: f.s, ...scaleLabels(f, unit, d) },
   };
 }
+
+/** A worse-together bonus: weight × s of one hazard × s of the other. */
+function explainCombo(f) {
+  const def = COMBINATIONS.find((k) => k.key === f.key);
+  const aName = def?.aName || 'first', bName = def?.bName || 'second';
+  const why = def ? `because ${def.why}` : '';
+  if (f.missing) return { status: 'missing', steps: [], verdict: f.reason || `Needs both ${aName} and ${bName}.` };
+  if (f.a == null || f.b == null) {
+    return { status: f.points > 0 ? 'scoring' : 'zero', steps: [], verdict: `${f.scaleNote || ''}. Saved before the step-by-step view, so only its points were kept.` };
+  }
+  const bNote = f.key === 'blowingSnow' ? ' (falling rate at the snow multiplier + new snow, each as s)' : '';
+  return {
+    status: f.points > 0 ? 'scoring' : 'zero',
+    steps: [
+      { label: `${cap(aName)} (s)`, text: `${fixed(f.a, 3)}, the same s its own factor uses` },
+      { label: `${cap(bName)} (s)`, text: `${fixed(f.b, 3)}${bNote}` },
+      { label: 'Bonus', text: `weight × ${aName} × ${bName} = ${f.weight} × ${fixed(f.a, 3)} × ${fixed(f.b, 3)} = ${fixed(f.points, 2)}`, math: true },
+    ],
+    verdict: `Counts only when both are happening, ${why}. With both at severe (s = 1) it adds ${f.weight}; with both at twice severe, 4 × ${f.weight}.`,
+  };
+}
+
+/** Storm reports nearby: 20 points per unit, each report's units × closeness, strongest of each kind. */
+function explainReports(f) {
+  const { radiusMi, pointsPerUnit, kinds } = STORM_REPORTS;
+  const reps = f.reports || [];
+  const steps = reps.map((r) => {
+    const units = r.units ?? kinds[r.kind]?.units(r) ?? 0;
+    const close = r.closeness ?? Math.max(0, 1 - r.distanceMi / radiusMi);
+    return {
+      label: `${kinds[r.kind]?.describe(r) || r.typetext}, ${num(r.distanceMi, 1)} mi${r.dir ? ` ${r.dir}` : ''}`,
+      text: `${num(units, 2)} units × closeness (1 − ${num(r.distanceMi, 1)} ÷ ${radiusMi} = ${num(close, 3)}) = ${num(units * close, 3)}`,
+      math: true,
+    };
+  });
+  if (reps.length) steps.push({ label: 'Points', text: `${pointsPerUnit} × ${num(f.s, 3)} units = ${fixed(f.points, 2)}`, math: true });
+  return {
+    status: f.points > 0 ? 'scoring' : 'zero',
+    steps,
+    verdict: reps.length
+      ? `What people actually reported within ${radiusMi} miles. The strongest report of each kind counts, closer counts more, and different kinds add up.`
+      : `No storm reports within ${radiusMi} miles.`,
+  };
+}
+
+const cap = (x) => x.charAt(0).toUpperCase() + x.slice(1);
 
 /* ------------------------------------------------------------------ */
 /* Anomaly factors                                                     */
