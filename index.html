@@ -24,9 +24,14 @@
       <div id="place" class="place">Locating…</div>
       <div id="status" class="status" role="status" aria-live="polite">Starting…</div>
     </div>
-    <button id="refresh" class="icon-btn" type="button" aria-label="Refresh now">
-      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
-    </button>
+    <div class="top-actions">
+      <button id="car-open" class="icon-btn" type="button" aria-label="Car mode: big screen for the dashboard">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M5 16.5V12l2-5h10l2 5v4.5M3.5 12h17v4.5h-17zM6.5 19v-2.5M17.5 19v-2.5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/><circle cx="7.5" cy="14.2" r="1.2" fill="currentColor"/><circle cx="16.5" cy="14.2" r="1.2" fill="currentColor"/></svg>
+      </button>
+      <button id="refresh" class="icon-btn" type="button" aria-label="Refresh now">
+        <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v5h-5" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+    </div>
   </header>
 
   <div id="banner" class="banner" hidden></div>
@@ -135,6 +140,37 @@
   </main>
 
   <!-- Full-screen 7-day chart -->
+  <!-- Car mode: a big, glanceable screen for a phone on the dashboard -->
+  <div id="car" class="car" role="dialog" aria-modal="true" aria-label="Car mode" hidden>
+    <div class="car-top">
+      <div class="car-where">
+        <div id="car-place" class="car-place"></div>
+        <div id="car-updated" class="car-updated"></div>
+      </div>
+      <button id="car-close" class="car-btn car-close" type="button" aria-label="Close car mode">
+        <svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"/></svg>
+      </button>
+    </div>
+    <div class="car-main">
+      <div id="car-now" class="car-now">
+        <div class="car-kicker">Impact</div>
+        <div id="car-value" class="car-value">–</div>
+        <div class="car-band"><span class="swatch"></span><span id="car-band" aria-live="polite">–</span></div>
+        <div id="car-why" class="car-why"></div>
+      </div>
+      <div class="car-side">
+        <div id="car-alert" class="car-alert" hidden></div>
+        <div class="car-next-head"><span>Next 6 hours</span><span id="car-peak"></span></div>
+        <div id="car-next" class="car-next" role="img"></div>
+        <div class="car-actions">
+          <button id="car-say" class="car-btn" type="button">Read it out</button>
+          <button id="car-voice" class="car-btn" type="button" aria-pressed="true">Spoken alerts: on</button>
+        </div>
+        <p id="car-awake" class="car-note" hidden>This phone may dim the screen. To keep it on while you drive: Settings → Display &amp; Brightness → Auto-Lock → Never.</p>
+      </div>
+    </div>
+  </div>
+
   <div id="fs" class="fs" role="dialog" aria-modal="true" aria-labelledby="fs-title" hidden>
     <header class="fs-head">
       <div class="fs-titles">

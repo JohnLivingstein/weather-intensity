@@ -20,6 +20,7 @@ What you can do:
 - **Export all days (CSV)** gives you a spreadsheet copy of the saved history.
 - **Look up a day** with the date picker: any date from 1940 to a week ahead.
 - **Full screen:** tap ⤢ on either chart. It shows just the chart, a row of days to zoom into (each day as 24 hourly bars), a readout for the hour you're touching, and the band key. **Pinch to zoom** in or out and pan with two fingers; history can zoom out to every saved day. Turn the phone sideways for a wider chart; × or your phone's back button closes it.
+- **Car mode:** tap the car button at the top for a big, dark screen for a phone on the dashboard: the score and its band, any warning in effect and when it ends, and the next 6 hours. It keeps the screen on, refreshes every 5 minutes, and can read the score out loud (**Read it out**); with **Spoken alerts** on it speaks up when the band changes or a new warning starts. Turn the phone sideways for a two-column layout. (CarPlay can't show web apps, so this is for a phone mount.)
 - **Refresh:** pull down or tap ↻. Offline, the app shows the last result with its time.
 
 All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
@@ -67,6 +68,7 @@ node scripts/serve.mjs               # serve locally without caching, then open 
 | `js/data.js` | Fetches and normalizes NWS and Open-Meteo data. |
 | `js/climate.js` | Builds and caches the 30-year hourly climatology. |
 | `js/explain.js` | Turns each scored factor into the step-by-step working shown under **Show the math**. Pure functions. |
+| `js/car.js` | What car mode shows and the sentence it reads aloud. Pure functions. |
 | `js/report.js` | Picks the best source per factor, scores now and every hour of the next 7 days, explains gaps. |
 | `js/app.js`, `js/chart.js`, `css/app.css`, `index.html` | The app screen. |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |

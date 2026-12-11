@@ -5,6 +5,7 @@ import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExcl
 import { explainImpactFactor, explainAnomalyFactor, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
+import { carSummary, carSentence, worthAnnouncing } from './car.js';
 
 const LS_REPORT = 'wi-last-report-v1';
 const LS_VERSION = 'wi-app-version';    // last version this phone ran, to announce updates
@@ -177,6 +178,7 @@ function render(r, { live, error } = {}) {
   renderOutlook(r);
   renderHistory(r);
   renderData(r);
+  if (carOpen) renderCar(r, { live });
 }
 
 /** Round a scale length up to a tidy number. */
@@ -1401,6 +1403,153 @@ function wireFullscreen() {
   // Rotation resizes the chart area; the ResizeObserver in the full-screen code redraws it.
 }
 
+/* ------------------------------------------------------------------ */
+/* Car mode: a big, glanceable screen for a phone on the dashboard     */
+/* ------------------------------------------------------------------ */
+const LS_CAR_VOICE = 'wi-car-voice';
+const CAR_REFRESH_MS = 5 * 60e3;
+let carOpen = false;
+let carTimer = 0;
+let carWake = null;
+let carLast = null;      // the last summary shown, to announce changes
+let carLastTry = 0;      // last refresh car mode started (also when it failed)
+let carOpener = null;
+
+function carVoiceOn() {
+  try { return localStorage.getItem(LS_CAR_VOICE) !== 'off'; } catch { return true; }
+}
+
+function speak(text) {
+  if (!('speechSynthesis' in window)) return;
+  try {
+    speechSynthesis.cancel();
+    speechSynthesis.speak(new SpeechSynthesisUtterance(text));
+  } catch { /* no voice available */ }
+}
+
+const carTime = (tz) => (t) => timeFmt(t, tz, { hour: 'numeric', minute: '2-digit' }).replace(':00', '');
+
+/** Ask the phone to keep the screen on while car mode is open; say how to otherwise. */
+async function keepScreenOn() {
+  if (!carOpen || document.visibilityState !== 'visible') return;
+  try {
+    if (!carWake || carWake.released) carWake = await navigator.wakeLock.request('screen');
+    $('car-awake').hidden = true;
+  } catch {
+    $('car-awake').hidden = false;
+  }
+}
+
+function renderCar(r, { live = true, announce = true } = {}) {
+  const s = carSummary(r);
+  const tz = r.location.timeZone;
+  const car = $('car');
+  car.className = `car band-${s.band.key}`;
+  $('car-place').textContent = r.location.source === 'fallback' ? `${r.location.label} (fallback location)` : r.location.label;
+  const age = Date.now() - r.generatedAt;
+  const tooOld = age > 15 * 60e3;
+  const upd = $('car-updated');
+  upd.textContent = tooOld ? `Not updated since ${timeFmt(r.generatedAt, tz)} (${agoText(r.generatedAt)})`
+    : !live ? `Can't update right now · last update ${timeFmt(r.generatedAt, tz)}`
+      : `Updated ${timeFmt(r.generatedAt, tz)}`;
+  upd.classList.toggle('old', tooOld || !live);
+
+  const v = $('car-value');
+  v.textContent = String(shown(s.score));
+  v.dataset.digits = String(Math.min(4, v.textContent.length));
+  $('car-band').textContent = s.band.label;
+  $('car-why').textContent = s.raisedBy
+    ? `Raised by the ${s.raisedBy}`
+    : s.mostly.length && s.score >= 1 ? `Mostly ${s.mostly.map(lowerFirst).join(' and ')}` : 'Nothing much going on';
+
+  const al = $('car-alert');
+  if (s.alert) {
+    al.hidden = false;
+    al.className = `car-alert band-${s.alert.band}`;
+    al.textContent = '';
+    al.append(h('span', { class: 'car-alert-event' }, s.alert.event),
+      h('span', { class: 'car-alert-until' }, s.alert.ends ? `until ${timeFmt(Date.parse(s.alert.ends), tz, { weekday: 'short', hour: 'numeric', minute: '2-digit' })}` : 'until further notice'));
+  } else {
+    al.hidden = true;
+  }
+
+  // Next hours: big numbers over bars on the same 0–100+ scale as the app.
+  const next = $('car-next');
+  next.textContent = '';
+  const top = Math.max(100, ...s.next.map((x) => x.score));
+  const hourLabel = (t) => timeFmt(t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, x) => x.toLowerCase());
+  for (const x of s.next) {
+    next.append(h('div', { class: `car-hr band-${x.band}` },
+      h('span', { class: 'n' }, String(shown(x.score))),
+      h('span', { class: 'b', style: `height:${Math.max(3, (x.score / top) * 100)}%` }),
+      h('span', { class: 'l' }, hourLabel(x.t))));
+  }
+  next.setAttribute('aria-label', `Next hours: ${s.next.map((x) => `${hourLabel(x.t)} ${shown(x.score)}`).join(', ')}`);
+  $('car-peak').textContent = s.peak ? `Peak ${shown(s.peak.score)} at ${hourLabel(s.peak.t)}` : '';
+
+  const on = carVoiceOn();
+  $('car-voice').textContent = `Spoken alerts: ${on ? 'on' : 'off'}`;
+  $('car-voice').setAttribute('aria-pressed', String(on));
+  if (announce && on && worthAnnouncing(carLast, s)) speak(carSentence(s, carTime(tz)));
+  carLast = s;
+}
+
+function openCar({ speakNow = true } = {}) {
+  if (carOpen) return;
+  carOpen = true;
+  carOpener = document.activeElement;
+  carLast = null;
+  const car = $('car');
+  car.hidden = false;
+  document.body.classList.add('car-open');
+  history.pushState({ wiCar: true }, '');
+  if (car.requestFullscreen && !document.fullscreenElement) car.requestFullscreen({ navigationUI: 'hide' }).catch(() => {});
+  if (state.report) {
+    renderCar(state.report, { live: state.live, announce: false });
+    if (speakNow && carVoiceOn()) speak(carSentence(carLast, carTime(state.report.location.timeZone)));
+  }
+  keepScreenOn();
+  clearInterval(carTimer);
+  carTimer = setInterval(() => {
+    if (document.visibilityState !== 'visible' || state.loading) return;
+    if (Date.now() - Math.max(state.lastRefresh, carLastTry) > CAR_REFRESH_MS) { carLastTry = Date.now(); refresh(); }
+    else if (state.report) renderCar(state.report, { live: state.live, announce: false }); // keeps "updated" current
+  }, 30e3);
+  if (Date.now() - state.lastRefresh > 60e3 && !state.loading) { carLastTry = Date.now(); refresh(); }
+  $('car-close').focus();
+}
+
+function closeCar({ fromHistory = false } = {}) {
+  if (!carOpen) return;
+  carOpen = false;
+  clearInterval(carTimer);
+  $('car').hidden = true;
+  document.body.classList.remove('car-open');
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  try { carWake?.release(); } catch { /* already released */ }
+  carWake = null;
+  try { speechSynthesis.cancel(); } catch { /* no speech */ }
+  if (!fromHistory && history.state?.wiCar) history.back();
+  carOpener?.focus?.();
+}
+
+function wireCar() {
+  $('car-open').addEventListener('click', () => openCar());
+  $('car-close').addEventListener('click', () => closeCar());
+  $('car-say').addEventListener('click', () => {
+    if (carLast && state.report) speak(carSentence(carLast, carTime(state.report.location.timeZone)));
+  });
+  $('car-voice').addEventListener('click', () => {
+    const on = !carVoiceOn();
+    try { localStorage.setItem(LS_CAR_VOICE, on ? 'on' : 'off'); } catch { /* not saved */ }
+    if (!on) { try { speechSynthesis.cancel(); } catch { /* no speech */ } }
+    if (state.report) renderCar(state.report, { live: state.live, announce: false });
+  });
+  window.addEventListener('popstate', () => closeCar({ fromHistory: true }));
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && carOpen) closeCar(); });
+  document.addEventListener('visibilitychange', () => { if (carOpen) keepScreenOn(); });
+}
+
 function init() {
   initVersion();
   // The ensemble cache moved to IndexedDB; free the old localStorage copy.
@@ -1409,6 +1558,7 @@ function init() {
   navigator.storage?.persist?.().catch(() => {});
   renderLegend();
   wireFullscreen();
+  wireCar();
   wireToggle('impact-toggle', 'impact-detail');
   wireToggle('anomaly-toggle', 'anomaly-detail');
   wirePullToRefresh();
@@ -1439,6 +1589,11 @@ function init() {
     setStatus(`Updating… (showing ${agoText(cached.generatedAt)})`);
   }
   refresh();
+  // The Android home-screen shortcut opens straight into car mode.
+  if (location.hash === '#car') {
+    history.replaceState(null, '', location.pathname + location.search);
+    openCar({ speakNow: false });
+  }
 
   if ('serviceWorker' in navigator && location.protocol !== 'file:') {
     // When a new version of the app takes over this page, reload once so the

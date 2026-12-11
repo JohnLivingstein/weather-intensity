@@ -81,6 +81,7 @@ button { font: inherit; color: inherit; }
   background: var(--surface-2); display: grid; place-items: center; cursor: pointer;
 }
 .icon-btn:active { transform: scale(0.96); }
+.top-actions { display: flex; gap: 10px; flex: none; }
 .loading .icon-btn svg { animation: spin 0.9s linear infinite; }
 @keyframes spin { to { transform: rotate(360deg); } }
 
@@ -435,3 +436,73 @@ body.fs-open { overflow: hidden; }
 .alert-effect { font-size: 13px; color: var(--text-2); }
 .alert.alert-ignored { border-left-style: dashed; }
 .alert.alert-ignored .alert-event { color: var(--text-2); }
+
+/* ---------- Car mode: a big, glanceable screen for the dashboard ----------
+   Always dark (night driving), with the dark-theme band colours whatever the
+   phone's theme. Nothing smaller than 16px; every button at least 56px. */
+body.car-open { overflow: hidden; }
+.car {
+  color-scheme: dark;
+  --band-calm: #2fbf4a; --band-noticeable: #f2e205; --band-rough: #ff8f1f; --band-severe: #e0303a;
+  --band-extreme: #9747ff; --band-violent: #f064e0; --band-destructive: #ffb0e8;
+  --band-catastrophic: #ffffff; --band-apocalyptic: #ffffff;
+  position: fixed; inset: 0; z-index: 60; background: #000; color: #fff;
+  display: flex; flex-direction: column; gap: 14px; overflow-y: auto; overscroll-behavior: contain;
+  padding: calc(env(safe-area-inset-top, 0px) + 12px) calc(env(safe-area-inset-right, 0px) + 18px)
+           calc(env(safe-area-inset-bottom, 0px) + 16px) calc(env(safe-area-inset-left, 0px) + 18px);
+}
+.car[hidden] { display: none; }
+.car-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
+.car-where { min-width: 0; }
+.car-place { font-size: 20px; font-weight: 700; overflow-wrap: anywhere; }
+.car-updated { font-size: 17px; color: #c2c2c2; }
+.car-updated.old { color: #ffb020; font-weight: 700; }
+.car-btn {
+  min-height: 56px; padding: 0 20px; border-radius: 28px; border: 2px solid #444; background: #1a1a1a; color: #fff;
+  font: inherit; font-size: 18px; font-weight: 700; cursor: pointer; -webkit-tap-highlight-color: transparent;
+}
+.car-btn:active { transform: scale(0.97); }
+.car-btn:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+.car-close { width: 56px; padding: 0; display: grid; place-items: center; flex: none; }
+.car-main { flex: 1; display: grid; grid-template-columns: minmax(0, 1fr); gap: 18px; align-content: start; }
+.car-now { border-left: 12px solid var(--band); padding-left: 18px; }
+.car-kicker { font-size: 18px; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; color: #c2c2c2; }
+.car-value { font-weight: 800; line-height: 0.9; letter-spacing: -0.04em; font-variant-numeric: tabular-nums; font-size: min(46vw, 30vh); }
+.car-value[data-digits="3"] { font-size: min(34vw, 26vh); }
+.car-value[data-digits="4"] { font-size: min(26vw, 22vh); }
+.car-band { display: flex; align-items: center; gap: 14px; font-size: clamp(32px, 10vw, 60px); font-weight: 800; line-height: 1.1; margin-top: 4px; }
+.car-band .swatch { width: 0.7em; height: 0.7em; border-radius: 0.15em; flex: none; }
+.car-why { font-size: 20px; color: #c2c2c2; margin-top: 8px; }
+.car-alert[hidden], .car-note[hidden] { display: none; }
+.car-alert { display: flex; flex-direction: column; gap: 2px; padding: 14px 16px; border-radius: 14px; border: 4px solid var(--band); background: #1a1a1a; }
+.car-alert-event { font-size: clamp(24px, 7vw, 34px); font-weight: 800; line-height: 1.15; }
+.car-alert-until { font-size: 19px; color: #e0e0e0; }
+.car-side { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.car-next-head { display: flex; justify-content: space-between; gap: 10px; font-size: 18px; font-weight: 700; color: #c2c2c2; flex-wrap: wrap; }
+.car-next { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; height: clamp(120px, 22vh, 190px); align-items: end; }
+.car-hr { display: flex; flex-direction: column; align-items: center; justify-content: flex-end; gap: 4px; height: 100%; min-width: 0; }
+.car-hr .n { font-size: 22px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.car-hr .b { width: 100%; border-radius: 6px 6px 0 0; background: var(--band); flex: none; max-height: calc(100% - 56px); }
+.car-hr .l { font-size: 16px; color: #c2c2c2; white-space: nowrap; }
+.car .band-apocalyptic .b, .car.band-apocalyptic .car-band .swatch {
+  background: repeating-linear-gradient(135deg, var(--band-apocalyptic) 0 6px, var(--hazard) 6px 10px);
+}
+.car-actions { display: flex; gap: 10px; flex-wrap: wrap; }
+.car-note { font-size: 16px; color: #c2c2c2; margin: 0; }
+/* Phone sideways in a dash mount: number on the left, the rest on the right. */
+@media (orientation: landscape) {
+  .car { gap: 8px; padding-top: calc(env(safe-area-inset-top, 0px) + 8px); padding-bottom: calc(env(safe-area-inset-bottom, 0px) + 8px); }
+  .car-top .car-btn { min-height: 48px; }
+  .car-close { width: 48px; }
+  .car-main { grid-template-columns: minmax(0, 1fr) minmax(0, 1.1fr); align-items: center; gap: 12px 24px; }
+  .car-side { display: flex; flex-direction: column; gap: 8px; }
+  .car-alert { padding: 8px 14px; }
+  .car-alert-event { font-size: clamp(22px, 6vh, 30px); }
+  .car-alert-until { font-size: 17px; }
+  .car-value { font-size: min(24vw, 46vh); }
+  .car-value[data-digits="3"] { font-size: min(19vw, 40vh); }
+  .car-value[data-digits="4"] { font-size: min(15vw, 32vh); }
+  .car-band { font-size: clamp(28px, 6vh, 52px); }
+  .car-next { height: clamp(100px, 28vh, 170px); }
+  .car-hr .n { font-size: 20px; }
+}
