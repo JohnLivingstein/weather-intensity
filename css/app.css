@@ -122,7 +122,13 @@ button { font: inherit; color: inherit; }
 .band-label { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: clamp(24px, 7.5vw, 36px); line-height: 1.1; }
 .anomaly-btn .band-label { font-size: clamp(20px, 6vw, 28px); }
 .swatch { width: 18px; height: 18px; border-radius: 5px; background: var(--track); flex: none; }
-.tap-hint { color: var(--text-3); font-size: 14px; }
+.tap-hint { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 15px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--hair); }
+.tap-hint::after, .open-hint::after {
+  content: ''; width: 7px; height: 7px; border-right: 2.5px solid currentColor; border-bottom: 2.5px solid currentColor;
+  transform: translateY(-2px) rotate(45deg); flex: none;
+}
+[aria-expanded="true"] .tap-hint::after { transform: translateY(2px) rotate(-135deg); }
+.sub-note { color: var(--text-3); font-size: 14px; }
 
 /* ---------- Growing meter (scale extends past 100) ---------- */
 .meter { display: block; position: relative; margin: 14px 0 22px; height: 16px; }
@@ -180,6 +186,74 @@ button { font: inherit; color: inherit; }
 .zero-list { color: var(--text-3); font-size: 14px; margin-top: 8px; }
 .sum { display: flex; justify-content: space-between; font-weight: 800; padding-top: 10px; border-top: 2px solid var(--text); margin-top: 4px; font-variant-numeric: tabular-nums; }
 .note { color: var(--text-3); font-size: 13px; margin-top: 10px; }
+.note.formula { margin: 8px 0 14px; color: var(--text-2); }
+
+/* ---------- The worked calculation ---------- */
+.calc-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.calc-head h3 { margin: 4px 0; }
+.expand-all {
+  min-height: 40px; padding: 0 16px; border-radius: 20px; border: 1.5px solid var(--hair);
+  background: var(--surface-2); font-size: 14px; font-weight: 700; cursor: pointer;
+}
+.expand-all:focus-visible, details.math > summary:focus-visible { outline: 3px solid var(--accent); outline-offset: 3px; border-radius: 8px; }
+.calc {
+  display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 14px; margin: 8px 0 0;
+  padding: 12px 14px; background: var(--surface-2); border-radius: 12px; font-size: 15px;
+}
+.calc dt { color: var(--text-3); font-size: 13.5px; padding-top: 2px; }
+.calc dd { margin: 0; min-width: 0; }
+.eqn { font-variant-numeric: tabular-nums; font-weight: 700; overflow-wrap: anywhere; }
+.calc-sub { display: block; color: var(--text-3); font-size: 13px; }
+.calc-sub.inl { display: inline; }
+
+details.math > summary { list-style: none; cursor: pointer; -webkit-tap-highlight-color: transparent; display: block; }
+details.math > summary::-webkit-details-marker { display: none; }
+.math .row-val, .math .row-bar { display: block; }
+.open-hint { display: inline-flex; align-items: center; gap: 7px; margin-top: 6px; color: var(--text-2); font-size: 13.5px; font-weight: 700; }
+.open-hint::before { content: 'Show the math'; }
+details.math[open] > summary .open-hint::before { content: 'Hide the math'; }
+details.math[open] > summary .open-hint::after { transform: translateY(2px) rotate(-135deg); }
+.open-hint.grp { margin-top: 0; }
+.open-hint.grp::before { content: 'Show'; }
+details.math[open] > summary .open-hint.grp::before { content: 'Hide'; }
+.detail > details.math { border-top: 1px solid var(--hair); padding: 10px 0; }
+.detail > details.math > .math-body { padding-top: 4px; }
+.math-body { padding: 8px 0 2px; }
+.row.quiet .row-name { font-weight: 600; }
+.row.quiet .row-pts { font-size: 16px; color: var(--text-3); }
+.row.empty { color: var(--text-3); font-size: 14px; }
+
+.steps { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 12px; margin: 0; font-size: 14.5px; }
+.steps dt { color: var(--text-3); }
+.steps dd { margin: 0; min-width: 0; color: var(--text); }
+.verdict { margin: 10px 0 0; font-size: 14px; color: var(--text-2); }
+.math-body .row-src { margin: 4px 0 0; }
+@media (max-width: 440px) {
+  .steps { grid-template-columns: minmax(0, 1fr); gap: 0; }
+  .steps dt { margin-top: 8px; font-size: 12.5px; }
+  .steps dt:first-child { margin-top: 0; }
+}
+
+/* Little number lines: onset → severe for Impact, ±σ around normal for Anomaly */
+.scale { position: relative; height: 40px; margin: 22px 2px 4px; }
+.sc-track {
+  position: absolute; left: 0; right: 0; top: 6px; height: 8px; border-radius: 4px; background: var(--track); overflow: hidden;
+  -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); mask-image: linear-gradient(to right, #000 88%, transparent);
+}
+.zs .sc-track { -webkit-mask-image: none; mask-image: none; }
+.sc-fill { position: absolute; left: 0; top: 0; bottom: 0; background: var(--text-3); }
+.sc-tick { position: absolute; top: 0; height: 20px; width: 2px; margin-left: -1px; background: var(--text-2); }
+.sc-dot {
+  position: absolute; top: 2px; width: 16px; height: 16px; margin-left: -8px; border-radius: 50%;
+  background: var(--text); box-shadow: 0 0 0 3px var(--surface);
+}
+.sc-lab { position: absolute; top: 22px; transform: translateX(-50%); font-size: 12px; color: var(--text-3); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.sc-lab.start { left: 0; transform: none; }
+.sc-lab.end { transform: translateX(-100%); }
+.sc-lab.above { top: -19px; }
+.sc-lab.mid { color: var(--text-2); font-weight: 600; }
+.zs-band { position: absolute; top: 6px; height: 8px; background: var(--text-3); opacity: 0.3; }
+.zs-band.one { opacity: 0.55; }
 
 /* ---------- Alerts ---------- */
 .alerts h2 { margin-bottom: 6px; }

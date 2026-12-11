@@ -1,0 +1,239 @@
+// Weather Intensity — the worked arithmetic behind every number in the breakdown.
+// Pure functions (no DOM, no network): given a factor as stored in the report,
+// return the steps with the real numbers plugged in, so each point can be
+// checked by hand. The app renders these; the tests check them.
+
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, fmt } from './scoring.js';
+
+export const MINUS = '−';
+
+/** A number for a worked step: at most `d` decimals, trailing zeros dropped, true minus sign. */
+export function num(x, d = 2) {
+  if (x == null || !Number.isFinite(Number(x))) return '—';
+  let v = Number(x).toFixed(d);
+  if (v.includes('.')) v = v.replace(/0+$/, '').replace(/\.$/, '');
+  if (v === '-0') v = '0';
+  return v.replace(/^-/, MINUS);
+}
+
+/** Fixed decimals with a true minus sign (for s, z and points, where the width should stay steady). */
+export function fixed(x, d) {
+  return fmt(x, d).replace(/^-/, MINUS);
+}
+
+/** "+1.32" / "−1.04" / "0". */
+export function signed(x, d = 2) {
+  const s = num(x, d);
+  return s.startsWith(MINUS) || s === '0' ? s : `+${s}`;
+}
+
+/* ------------------------------------------------------------------ */
+/* Impact factors                                                      */
+/* ------------------------------------------------------------------ */
+
+const UNIT = {
+  thermal: (x) => `${x}°`,
+  precip: (x) => `${x} in/hr`,
+  gust: (x) => `${x} mph`,
+  wind: (x) => `${x} mph`,
+  visibility: (x) => `${x} mi`,
+  thunder: (x) => `${x}%`,
+  hail: (x) => `${x} in`,
+  ice: (x) => `${x} in`,
+  snow: (x) => `${x} in`,
+  airQuality: (x) => `AQI ${x}`,
+  humidity: (x) => `${x}°F`,
+  uv: (x) => `UV ${x}`,
+  sky: (x) => `${x}%`,
+  pressure: (x) => `${x} mb`,
+};
+
+// Why each severe benchmark (s = 1) sits where it does. Same sources as METHODOLOGY.md §2.3.
+const SEVERE_WHY = {
+  precip: 'NWS "heavy rain"',
+  gust: 'NWS High Wind Warning',
+  wind: 'NWS High Wind Warning',
+  visibility: 'NWS Dense Fog Advisory / Blizzard Warning',
+  thunder: 'NWS: storms expected',
+  hail: 'NWS severe hail, quarter size',
+  ice: 'NWS Ice Storm Warning',
+  snow: 'NWS Winter Storm Warning',
+  airQuality: 'unhealthy for everyone, EPA',
+  humidity: 'oppressive',
+  uv: 'EPA "Very High"',
+  sky: 'overcast',
+  pressure: 'reported as changing rapidly',
+};
+
+/** Which side of 65 °F a feels-like factor is on, read from its severe reference. */
+function thermalSide(f) {
+  return f.reference === COMFORT_POINT_F - THERMAL.coldReferenceF ? 'cold' : 'hot';
+}
+
+function measuredText(f, unit, d) {
+  switch (f.key) {
+    case 'thermal': {
+      const cold = thermalSide(f) === 'cold';
+      const fl = cold ? COMFORT_POINT_F - f.value : COMFORT_POINT_F + f.value;
+      return `${num(fl, 1)}°F feels-like, which is ${num(f.value, d)}° ${cold ? 'below' : 'above'} ${COMFORT_POINT_F}°F`;
+    }
+    case 'precip': {
+      if (!(f.value > 0)) return 'Nothing falling: 0 in/hr';
+      const mult = f.multiplier || 1;
+      const type = (PRECIP_TYPES[f.precipType]?.label || 'Rain').toLowerCase();
+      return `${num(f.value / mult, 3)} in/hr of ${type} × ${mult} (${type} multiplier) = ${num(f.value, 3)} in/hr rain-equivalent`;
+    }
+    case 'pressure': {
+      const sign = String(f.display || '').trim().charAt(0);
+      const dir = sign === '+' ? 'Rose' : sign === MINUS || sign === '-' ? 'Fell' : 'Changed';
+      return `${dir} ${num(f.value, d)} mb in 3 h (rising and falling count the same)`;
+    }
+    case 'thunder':
+      if (/reported/i.test(f.display || '')) return 'Thunder reported now: counted as 100%';
+      return unit(num(f.value, d));
+    case 'hail':
+      return f.hailNote ? `${unit(num(f.value, d))} (${f.hailNote})` : unit(num(f.value, d));
+    default:
+      return unit(num(f.value, d));
+  }
+}
+
+function onsetText(f, unit, d) {
+  if (f.key === 'thermal') {
+    const cold = thermalSide(f) === 'cold';
+    return `${num(f.onset, d)}° from ${COMFORT_POINT_F}°F (${num(cold ? COMFORT_POINT_F - f.onset : COMFORT_POINT_F + f.onset)}°F feels-like)`;
+  }
+  return unit(num(f.onset, d));
+}
+
+function severeText(f, unit, d) {
+  if (f.key === 'thermal') {
+    const cold = thermalSide(f) === 'cold';
+    const t = cold ? THERMAL.coldReferenceF : THERMAL.heatReferenceF;
+    return `${num(f.reference, d)}° from ${COMFORT_POINT_F}°F (${num(t)}°F, NWS Extreme ${cold ? 'Cold' : 'Heat'} Warning)`;
+  }
+  const why = SEVERE_WHY[f.key];
+  return why ? `${unit(num(f.reference, d))} (${why})` : unit(num(f.reference, d));
+}
+
+/** Short labels for the ends of the little onset → severe picture. */
+function scaleLabels(f, unit, d) {
+  if (f.key === 'thermal') {
+    const cold = thermalSide(f) === 'cold';
+    return {
+      start: `${num(cold ? COMFORT_POINT_F - f.onset : COMFORT_POINT_F + f.onset)}°F`,
+      severe: `${num(cold ? THERMAL.coldReferenceF : THERMAL.heatReferenceF)}°F`,
+    };
+  }
+  return { start: unit(num(f.onset, d)), severe: unit(num(f.reference, d)) };
+}
+
+export function sVerdict(s) {
+  if (!(s > 0)) return 'Not past the point where it starts to count, so it adds 0 points.';
+  if (s < 0.995) return `${s < 0.01 ? 'Under 1%' : `${Math.round(s * 100)}%`} of the way from where it starts counting to severe.`;
+  if (s <= 1.005) return 'Right at the severe benchmark: the full weight.';
+  return `${fixed(s, 2)} times the distance to severe: past the benchmark and still counting (there is no cap).`;
+}
+
+/**
+ * Step-by-step working for one Impact factor.
+ * @returns {{status:'scoring'|'zero'|'missing', steps:{label:string,text:string,math?:boolean}[], verdict:string, scale?:{s:number,start:string,severe:string}}}
+ */
+export function explainImpactFactor(f) {
+  if (f.missing) {
+    return { status: 'missing', steps: [], verdict: 'No data right now, so it counts as 0 until data comes back.' };
+  }
+  const unit = UNIT[f.key] || ((x) => x);
+  const d = f.key === 'precip' ? 3 : 2;
+  // "Lower is worse" (visibility): write it the other way round so both parts stay positive.
+  const flipped = f.reference < f.onset;
+  const a = flipped ? f.onset - f.value : f.value - f.onset;
+  const b = flipped ? f.onset - f.reference : f.reference - f.onset;
+  const top = flipped ? `${num(f.onset, d)} − ${num(f.value, d)}` : `${num(f.value, d)} − ${num(f.onset, d)}`;
+  const bottom = flipped ? `${num(f.onset, d)} − ${num(f.reference, d)}` : `${num(f.reference, d)} − ${num(f.onset, d)}`;
+  const ratio = a / b;
+  const end = ratio < 0 ? `${fixed(ratio, 3)}, below where it starts, so s = 0` : fixed(f.s, 3);
+
+  const steps = [
+    { label: 'Now', text: measuredText(f, unit, d) },
+    { label: 'Starts counting at', text: onsetText(f, unit, d) },
+    { label: `Severe (full ${f.weight} pts)`, text: severeText(f, unit, d) },
+    { label: 'Share of the way (s)', text: `(${top}) ÷ (${bottom}) = ${num(a, d)} ÷ ${num(b, d)} = ${end}`, math: true },
+    { label: 'Points', text: `weight × s = ${f.weight} × ${fixed(f.s, 3)} = ${fixed(f.points, 2)}`, math: true },
+  ];
+  return {
+    status: f.points > 0 ? 'scoring' : 'zero',
+    steps,
+    verdict: sVerdict(f.s),
+    scale: { s: f.s, ...scaleLabels(f, unit, d) },
+  };
+}
+
+/* ------------------------------------------------------------------ */
+/* Anomaly factors                                                     */
+/* ------------------------------------------------------------------ */
+
+function anomalyUnit(u) {
+  if (u === '°F') return (x) => `${x}°F`;
+  if (u === '%') return (x) => `${x}%`;
+  return (x) => `${x} ${u}`;
+}
+
+/**
+ * Step-by-step working for one Anomaly factor.
+ * @param {object} r  a row of anomaly.factors
+ * @param {number} coverage  sum of the base weights of the factors that have data (anomaly.weightCoverage)
+ */
+export function explainAnomalyFactor(r, coverage = 1) {
+  if (r.missing) {
+    return { status: 'missing', steps: [], verdict: 'No reading or no 30-year record right now, so it is left out and the other weights are scaled up to add to 1.' };
+  }
+  const unit = anomalyUnit(r.unit);
+  const def = ANOMALY_FACTORS.find((x) => x.key === r.key);
+  const sigma = r.sigma ?? Math.max(r.std, def?.sigmaFloor ?? 0);
+  const weightUsed = r.weightUsed ?? r.weight;
+  const steps = [
+    { label: 'Now', text: unit(num(r.value, 2)) },
+    { label: 'Normal', text: `${unit(num(r.mean, 2))} on average, typical spread (σ) ${num(r.std, 2)}${r.n ? `, from ${r.n.toLocaleString('en-US')} hourly readings` : ''}` },
+  ];
+  if (sigma > r.std + 1e-9) {
+    steps.push({ label: 'σ used', text: `${num(sigma, 2)}: the minimum for this factor, because the record barely varies at this time of year` });
+  }
+  steps.push({
+    label: 'z',
+    text: `(now − normal) ÷ σ = (${num(r.value, 2)} − ${num(r.mean, 2)}) ÷ ${num(sigma, 2)} = ${signed(r.value - r.mean, 2)} ÷ ${num(sigma, 2)} = ${signed(r.z, 3)}`,
+    math: true,
+  });
+  if (Math.abs(weightUsed - r.weight) > 1e-9) {
+    steps.push({ label: 'Weight', text: `${num(r.weight, 2)} ÷ ${num(coverage, 2)} (only the factors with data count) = ${num(weightUsed, 3)}`, math: true });
+  } else {
+    steps.push({ label: 'Weight', text: num(r.weight, 2) });
+  }
+  steps.push({
+    label: 'Points',
+    text: `33.33 × weight × |z| = 33.33 × ${num(weightUsed, 3)} × ${num(Math.abs(r.z), 3)} = ${fixed(r.points, 2)}`,
+    math: true,
+  });
+  const az = Math.abs(r.z);
+  const verdict = az < 0.05
+    ? 'Right at normal for this place, date and hour.'
+    : `${fixed(az, 1)} standard deviations ${r.z > 0 ? 'above' : 'below'} normal. Above and below count the same.`;
+  return { status: r.points > 0 ? 'scoring' : 'zero', steps, verdict, scale: { z: r.z, normal: unit(num(r.mean, Math.abs(r.mean) < 1 ? 2 : 1)) } };
+}
+
+/* ------------------------------------------------------------------ */
+/* Totals                                                              */
+/* ------------------------------------------------------------------ */
+
+/** "3.75 + 2.04 + 0.52 = 6.31", largest first; "0" when nothing adds points. */
+export function sumLine(pointsList, total) {
+  const terms = pointsList.filter((p) => p > 0).sort((x, y) => y - x).map((p) => fixed(p, 2));
+  if (!terms.length) return `0 = ${fixed(total || 0, 2)}`;
+  if (terms.length === 1) return `${terms[0]}`;
+  return `${terms.join(' + ')} = ${fixed(total, 2)}`;
+}
+
+/** The whole number the app shows: rounded down, so it never crosses into the next band. */
+export function shownScore(x) {
+  return Math.floor(x + 1e-9);
+}

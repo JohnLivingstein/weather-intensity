@@ -1,7 +1,7 @@
 // Service worker: keeps the app shell on the phone so it opens instantly and
 // works offline. Weather data is never cached here (the app saves its last
 // result itself); API requests go straight to the network.
-const VERSION = 'wi-shell-v3';
+const VERSION = 'wi-shell-v4';
 const SHELL = [
   './',
   'index.html',
@@ -10,6 +10,7 @@ const SHELL = [
   'js/chart.js',
   'js/climate.js',
   'js/data.js',
+  'js/explain.js',
   'js/report.js',
   'js/scoring.js',
   'manifest.webmanifest',

@@ -1,0 +1,108 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { computeImpact, computeAnomaly } from '../js/scoring.js';
+import { explainImpactFactor, explainAnomalyFactor, sumLine, num, fixed, shownScore, MINUS } from '../js/explain.js';
+import { SCENARIOS } from './scenarios.mjs';
+
+const step = (x, label) => x.steps.find((s) => s.label.startsWith(label));
+
+test('every Impact factor in every scenario shows working that lands on its real s and points', () => {
+  for (const [name, sc] of Object.entries(SCENARIOS)) {
+    for (const f of computeImpact(sc.conditions).factors) {
+      const x = explainImpactFactor(f);
+      if (f.missing) { assert.equal(x.status, 'missing'); continue; }
+      const sLine = step(x, 'Share of the way').text;
+      assert.ok(sLine.endsWith(f.s > 0 ? fixed(f.s, 3) : 'so s = 0') || sLine.endsWith(fixed(f.s, 3)), `${name}/${f.key}: ${sLine}`);
+      assert.ok(step(x, 'Points').text.endsWith(`= ${fixed(f.points, 2)}`), `${name}/${f.key}`);
+      assert.ok(step(x, 'Points').text.includes(`${f.weight} × ${fixed(f.s, 3)}`));
+    }
+  }
+});
+
+test('the worked numbers multiply out to the points shown (within rounding)', () => {
+  for (const sc of Object.values(SCENARIOS)) {
+    for (const f of computeImpact(sc.conditions).factors) {
+      if (f.missing) continue;
+      const shownS = Number(fixed(f.s, 3).replace(MINUS, '-'));
+      assert.ok(Math.abs(f.weight * shownS - f.points) <= 0.0005 * f.weight + 1e-9);
+    }
+  }
+});
+
+test('visibility (lower is worse) is written so both parts stay positive', () => {
+  const f = computeImpact(SCENARIOS.blizzard.conditions).factors.find((x) => x.key === 'visibility');
+  const line = step(explainImpactFactor(f), 'Share of the way').text;
+  assert.match(line, /^\(5 − 0\.1\) ÷ \(5 − 0\.25\) = 4\.9 ÷ 4\.75 = 1\.032$/);
+});
+
+test('a factor below its onset says why it adds 0', () => {
+  const f = computeImpact(SCENARIOS.mildSunny.conditions).factors.find((x) => x.key === 'gust');
+  const x = explainImpactFactor(f);
+  assert.equal(x.status, 'zero');
+  assert.match(step(x, 'Share of the way').text, /\(10 − 15\) ÷ \(58 − 15\) = −5 ÷ 43 = −0\.116, below where it starts, so s = 0/);
+  assert.match(x.verdict, /adds 0 points/);
+});
+
+test('feels-like working shows the real feels-like temperature and the right side of 65°F', () => {
+  const c = SCENARIOS.blizzard.conditions;
+  const f = computeImpact(c).factors.find((x) => x.key === 'thermal');
+  const x = explainImpactFactor(f);
+  assert.ok(step(x, 'Now').text.startsWith(`${num(c.feelsLikeF, 1)}°F feels-like`));
+  assert.match(step(x, 'Now').text, /below 65°F/);
+  assert.match(step(x, 'Severe').text, /−25°F, NWS Extreme Cold Warning/);
+  const hot = computeImpact(SCENARIOS.muggyThunder.conditions).factors.find((y) => y.key === 'thermal');
+  assert.match(step(explainImpactFactor(hot), 'Severe').text, /105°F, NWS Extreme Heat Warning/);
+});
+
+test('precipitation working shows the type multiplier', () => {
+  const f = computeImpact(SCENARIOS.blizzard.conditions).factors.find((x) => x.key === 'precip');
+  assert.equal(step(explainImpactFactor(f), 'Now').text, '0.08 in/hr of snow × 6 (snow multiplier) = 0.48 in/hr rain-equivalent');
+});
+
+test('a missing factor explains itself and has no fake working', () => {
+  const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, aqi: null }).factors.find((x) => x.key === 'airQuality');
+  const x = explainImpactFactor(f);
+  assert.equal(x.status, 'missing');
+  assert.equal(x.steps.length, 0);
+});
+
+const CLIMO = {
+  feelsLikeF: { mean: 26, std: 11.5, n: 1350 }, dewPointF: { mean: 24, std: 10, n: 1350 },
+  windMph: { mean: 11, std: 5, n: 1350 }, gustMph: { mean: 21, std: 8, n: 1350 },
+  precip12hIn: { mean: 0.04, std: 0.1, n: 1350 }, snow12hIn: { mean: 0.02, std: 0.05, n: 1350 },
+  skyPct: { mean: 79, std: 32, n: 1350 }, pressureChange3hMb: { mean: -1.3, std: 1.9, n: 1350 },
+};
+const NOW = { feelsLikeF: 41, dewPointF: 34, windMph: 6, gustMph: 12, precip12hIn: 0, snow12hIn: 0, skyPct: 84, pressureChange3hMb: -2.3 };
+
+test('Anomaly working: z and points land on the real values', () => {
+  const an = computeAnomaly(NOW, CLIMO);
+  for (const r of an.factors) {
+    const x = explainAnomalyFactor(r, an.weightCoverage);
+    assert.ok(step(x, 'Points').text.endsWith(`= ${fixed(r.points, 2)}`));
+    assert.ok(step(x, 'z').text.endsWith(r.z >= 0 ? `+${num(r.z, 3)}` : num(r.z, 3)));
+  }
+  const total = an.factors.reduce((s, r) => s + r.points, 0);
+  assert.ok(Math.abs(total - an.score) < 1e-9);
+});
+
+test('Anomaly working shows the σ minimum when the record barely varies', () => {
+  const an = computeAnomaly({ ...NOW, snow12hIn: 3 }, CLIMO);
+  const snow = an.factors.find((r) => r.key === 'snow12hIn');
+  const x = explainAnomalyFactor(snow, an.weightCoverage);
+  assert.match(step(x, 'σ used').text, /^0\.2: the minimum/);
+  assert.match(step(x, 'z').text, /÷ 0\.2 = \+14\.9$/);
+});
+
+test('Anomaly working shows rescaled weights when a factor is missing', () => {
+  const an = computeAnomaly({ ...NOW, precip12hIn: null }, CLIMO);
+  const fl = an.factors.find((r) => r.key === 'feelsLikeF');
+  assert.equal(step(explainAnomalyFactor(fl, an.weightCoverage), 'Weight').text, '0.35 ÷ 0.85 (only the factors with data count) = 0.412');
+});
+
+test('sum line and shown score', () => {
+  assert.equal(sumLine([0.52, 3.75, 0, 2.04], 6.31), '3.75 + 2.04 + 0.52 = 6.31');
+  assert.equal(sumLine([5], 5), '5.00');
+  assert.equal(sumLine([0, 0], 0), '0 = 0.00');
+  assert.equal(shownScore(19.9999999999), 20);
+  assert.equal(shownScore(19.99), 19);
+});

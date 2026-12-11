@@ -147,7 +147,7 @@ export const IMPACT_FACTORS = [
       return {
         value, onset: 0, reference: PRECIP_REFERENCE_IN_HR,
         display: rate > 0
-          ? `${fmt(rate, 2)} in/hr ${m.label.toLowerCase()}${m.inferred ? ' (type guessed from temperature)' : ''} × ${mult} = ${fmt(value, 2)}`
+          ? `${fmt(rate, rate < 0.01 ? 3 : 2)} in/hr ${m.label.toLowerCase()}${m.inferred ? ' (type guessed from temperature)' : ''} × ${mult} = ${fmt(value, value < 0.01 ? 3 : 2)}`
           : 'None falling',
         scaleNote: 'onset 0 → severe 0.30 in/hr rain-equivalent',
         precipType: m ? m.type : null, multiplier: mult,

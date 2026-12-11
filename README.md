@@ -8,7 +8,7 @@ A phone app (installable web app, no app store) that shows **one number for how 
 - **Anomaly Score**: how unusual current conditions are compared with the last 30 years at your location, on this date (±7 days) and at this hour. 100 = on average 3 standard deviations from normal.
 - **Bands**: 0–20 Calm · 20–40 Noticeable · 40–70 Rough · 70–100 Severe · 100–150 Extreme · 150–200 Violent · 200–300 Destructive · 300–500 Catastrophic · 500+ Apocalyptic.
 
-Tap either score for a factor-by-factor breakdown. The 24-hour chart shows the Impact Score hour by hour, and its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
+Tap either score to see the calculation: how the total adds up, then each factor with **Show the math**, which lays out every step with the real numbers plugged in (onset, severe benchmark, s, weight, points; or normal, σ, z for the Anomaly). **Open all** expands every factor at once. The 24-hour chart shows the Impact Score hour by hour, and its axis grows when any hour goes above 100. Pull down (or tap ↻) to refresh. Offline, the app shows the last result with its time.
 
 All the math, every threshold and weight, and worked examples are in **[METHODOLOGY.md](METHODOLOGY.md)**.
 
@@ -51,6 +51,7 @@ python -m http.server 8765           # serve locally, then open http://localhost
 | `js/scoring.js` | The scoring engine: factors, onsets, references, weights, alert floors, bands. Pure functions. |
 | `js/data.js` | Fetches and normalizes NWS and Open-Meteo data. |
 | `js/climate.js` | Builds and caches the 30-year hourly climatology. |
+| `js/explain.js` | Turns each scored factor into the step-by-step working shown under **Show the math**. Pure functions. |
 | `js/report.js` | Picks the best source per factor, scores now and the next 24 h, explains gaps. |
 | `js/app.js`, `js/chart.js`, `css/app.css`, `index.html` | The app screen. |
 | `sw.js`, `manifest.webmanifest`, `icons/` | Installable PWA and offline shell. |

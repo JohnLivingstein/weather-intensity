@@ -2,6 +2,7 @@
 import { loadSnapshot, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport } from './report.js';
 import { BANDS, bandRange, fmt } from './scoring.js';
+import { explainImpactFactor, explainAnomalyFactor, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart } from './chart.js';
 
 const LS_REPORT = 'wi-last-report-v1';
@@ -28,6 +29,7 @@ function h(tag, attrs = {}, ...kids) {
   return n;
 }
 
+const withUnit = (x, u) => `${String(x).replace(/^-/, MINUS)}${u === '°F' || u === '%' ? '' : ' '}${u}`;
 const shown = (x) => Math.floor(x + 1e-9); // whole number that never crosses into the next band
 
 function timeFmt(t, tz, opts = { hour: 'numeric', minute: '2-digit' }) {
@@ -203,29 +205,66 @@ function renderImpact(r) {
   const zero = imp.factors.filter((f) => !f.missing && f.points === 0);
   const missing = imp.factors.filter((f) => f.missing);
   const maxPts = Math.max(1, ...scored.map((f) => f.points));
-  d.append(h('h3', {}, 'Points by factor'));
+  const bi = BANDS.findIndex((b) => b.key === imp.band.key);
+
+  // The whole calculation in four lines, before the detail.
+  const eq = h('dl', { class: 'calc' },
+    h('dt', {}, 'Add up the factors'),
+    h('dd', {}, h('span', { class: 'eqn' }, sumLine(scored.map((f) => f.points), imp.raw)),
+      h('span', { class: 'calc-sub' }, scored.length
+        ? `${scored.length} of ${imp.factors.length} factors add points; the other ${imp.factors.length - scored.length} add 0.`
+        : 'No factor is past the point where it starts to count.')),
+    h('dt', {}, 'NWS alert floor'),
+    h('dd', {}, imp.floor
+      ? h('span', { class: 'eqn' }, `${imp.floor.alert.event}: at least ${imp.floor.floor}. Larger of ${fixed(imp.raw, 2)} and ${imp.floor.floor} = ${fixed(imp.score, 2)}`)
+      : 'None in effect, so the weather total is the score.'),
+    h('dt', {}, 'Shown as'),
+    h('dd', {}, h('span', { class: 'eqn' }, `${shownScore(imp.score)}`), h('span', { class: 'calc-sub inl' }, ', rounded down so it never crosses into the next band')),
+    h('dt', {}, 'Band'),
+    h('dd', {}, `${imp.band.label} (${bandRange(bi)})`),
+  );
+  d.append(h('div', { class: 'calc-head' }, h('h3', {}, 'How the score is worked out'), expandAllButton()), eq);
+  d.append(h('p', { class: 'note formula' }, 'Each factor: s = (now − starts counting) ÷ (severe − starts counting), never below 0, with no top limit. Points = weight × s. The 13 weights add up to 100.'));
+
+  d.append(h('h3', {}, `Adding points (${scored.length})`));
   const ul = h('ul', { class: 'rows' });
-  for (const f of scored) {
-    ul.append(h('li', { class: 'row' },
-      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1), h('small', {}, ` / ${f.weight} at severe`))),
-      h('div', { class: 'row-val' }, `${f.display} · ${f.scaleNote} · s = ${fmt(f.s, 2)}`),
-      h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
-      f.source ? h('div', { class: 'row-src' }, `Source: ${f.source}`) : null,
-    ));
-  }
-  for (const f of missing) {
-    ul.append(h('li', { class: 'row missing' },
-      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing')),
-      h('div', { class: 'row-src' }, `Counted as 0. ${f.reason || ''}`),
-    ));
-  }
+  for (const f of scored) ul.append(impactRow(f, maxPts));
+  if (!scored.length) ul.append(h('li', { class: 'row empty' }, 'Nothing right now.'));
   d.append(ul);
+
   if (zero.length) {
-    d.append(h('div', { class: 'zero-list' }, `0 points (below onset): ${zero.map((f) => `${f.label} ${f.display.charAt(0).toLowerCase()}${f.display.slice(1)}`).join(' · ')}`));
+    const zl = h('ul', { class: 'rows' });
+    for (const f of zero) zl.append(impactRow(f, maxPts));
+    d.append(group('impact:zero', `${zero.length} factors adding 0 points`, zero.map((f) => f.label).join(', '), zl));
   }
-  d.append(h('div', { class: 'sum' }, h('span', {}, 'Weather total'), h('span', {}, fmt(imp.raw, 1))));
-  if (imp.floorApplied) d.append(h('div', { class: 'sum' }, h('span', {}, `Alert floor (${imp.floor.alert.event})`), h('span', {}, String(imp.floor.floor))));
-  d.append(h('p', { class: 'note' }, 'Each factor: points = weight × (value − onset) ÷ (severe − onset). Weights add to 100; nothing is capped.'));
+  if (missing.length) {
+    const ml = h('ul', { class: 'rows' });
+    for (const f of missing) ml.append(impactRow(f, maxPts));
+    d.append(group('impact:missing', `${missing.length} missing`, 'Counted as 0 until data returns', ml));
+  }
+  d.append(h('p', { class: 'note' }, 'Numbers are rounded for display. The app works with full precision, so a last digit can differ by 1.'));
+  syncExpandAll(d);
+}
+
+/** One Impact factor: name, value and points, with the worked math inside. */
+function impactRow(f, maxPts) {
+  const x = explainImpactFactor(f);
+  const head = [
+    h('span', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label),
+      f.missing
+        ? h('span', { class: 'row-pts' }, 'missing')
+        : h('span', { class: 'row-pts' }, fixed(f.points, 2), h('small', {}, ` of ${f.weight} at severe`))),
+    h('span', { class: 'row-val' }, f.missing ? 'No data' : f.display),
+    f.points > 0 ? h('span', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })) : null,
+    h('span', { class: 'open-hint' }),
+  ];
+  const body = [];
+  if (x.scale) body.push(sScale(x.scale));
+  body.push(stepsList(x.steps));
+  body.push(h('p', { class: 'verdict' }, x.verdict));
+  if (f.missing && f.reason) body.push(h('p', { class: 'row-src' }, f.reason));
+  if (f.source) body.push(h('p', { class: 'row-src' }, `Source: ${f.source}`));
+  return h('li', { class: `row${f.missing ? ' missing' : ''}${f.points > 0 ? '' : ' quiet'}` }, mathDetails(`impact:${f.key}`, head, body));
 }
 
 function renderAnomaly(r) {
@@ -242,33 +281,142 @@ function renderAnomaly(r) {
   }
   $('anomaly-value').textContent = String(shown(an.score));
   setBand('anomaly-label', an.band, an.band.anomalyLabel);
-  $('anomaly-sub').textContent = `vs ${an.climoPeriod} at ${an.localHour}:00 · tap for breakdown`;
+  $('anomaly-sub').textContent = `vs ${an.climoPeriod} at ${an.localHour}:00`;
   meter($('anomaly-meter'), an.score, an.band.key);
+
+  const rows = [...an.factors].filter((x) => !x.missing).sort((a, b) => (b.points || 0) - (a.points || 0));
+  const gone = an.factors.filter((x) => x.missing);
+  const maxPts = Math.max(1, ...rows.map((x) => x.points || 0));
+  const bi = BANDS.findIndex((b) => b.key === an.band.key);
+  const coverage = an.weightCoverage ?? 1;
+
+  const eq = h('dl', { class: 'calc' },
+    h('dt', {}, 'Add up the factors'),
+    h('dd', {}, h('span', { class: 'eqn' }, sumLine(rows.map((x) => x.points), an.score)),
+      h('span', { class: 'calc-sub' }, 'Each factor: 33.33 × weight × how many standard deviations it is from normal.')),
+    h('dt', {}, 'Shown as'),
+    h('dd', {}, h('span', { class: 'eqn' }, `${shownScore(an.score)}`), h('span', { class: 'calc-sub inl' }, ', rounded down')),
+    h('dt', {}, 'Band'),
+    h('dd', {}, `${an.band.anomalyLabel} (${bandRange(bi)})`),
+    h('dt', {}, 'Normal means'),
+    h('dd', {}, `${an.climoYears} years (${an.climoPeriod}) at this spot, this date ±7 days, ${an.localHour}:00 ±1 hour`),
+  );
+  d.append(h('div', { class: 'calc-head' }, h('h3', {}, 'How the score is worked out'), expandAllButton()), eq);
+  d.append(h('p', { class: 'note formula' }, 'z = (now − normal) ÷ σ, where σ is the typical spread in the 30-year record. Points = 33.33 × weight × |z|, so conditions averaging 3σ from normal score 100.'));
 
   d.append(h('h3', {}, 'Distance from normal'));
   const ul = h('ul', { class: 'rows' });
-  const rows = [...an.factors].sort((a, b) => (b.points || 0) - (a.points || 0));
-  const maxPts = Math.max(1, ...rows.map((x) => x.points || 0));
   for (const f of rows) {
-    if (f.missing) {
-      ul.append(h('li', { class: 'row missing' }, h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing'))));
-      continue;
-    }
-    const dec = f.unit === 'in' ? 2 : f.unit === 'mb' ? 1 : 0;
+    const x = explainAnomalyFactor(f, coverage);
     const dir = Math.abs(f.z) < 0.05 ? 'right at normal' : `${fmt(Math.abs(f.z), 1)}σ ${f.z > 0 ? 'above' : 'below'} normal`;
-    ul.append(h('li', { class: 'row' },
-      h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1))),
-      h('div', { class: 'row-val' }, `Now ${fmt(f.value, dec)} ${f.unit} · normal ${fmt(f.mean, dec)} ± ${fmt(f.std, dec)} · ${dir}`),
-      h('div', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
-      f.source ? h('div', { class: 'row-src' }, `Now from: ${f.source}`) : null,
-    ));
+    const dec = f.unit === 'in' ? 2 : f.unit === 'mb' ? 1 : 0;
+    const head = [
+      h('span', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fixed(f.points, 2))),
+      h('span', { class: 'row-val' }, `Now ${withUnit(fmt(f.value, dec), f.unit)} · normal ${withUnit(fmt(f.mean, dec), f.unit)} · ${dir}`),
+      h('span', { class: 'row-bar' }, h('span', { style: `width:${(f.points / maxPts) * 100}%` })),
+      h('span', { class: 'open-hint' }),
+    ];
+    const body = [zScale(x.scale), stepsList(x.steps), h('p', { class: 'verdict' }, x.verdict)];
+    if (f.source) body.push(h('p', { class: 'row-src' }, `Now from: ${f.source}`));
+    ul.append(h('li', { class: 'row' }, mathDetails(`anomaly:${f.key}`, head, body)));
+  }
+  for (const f of gone) {
+    ul.append(h('li', { class: 'row missing quiet' }, mathDetails(`anomaly:${f.key}`, [
+      h('span', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, 'missing')),
+      h('span', { class: 'open-hint' }),
+    ], [h('p', { class: 'verdict' }, explainAnomalyFactor(f, coverage).verdict)])));
   }
   d.append(ul);
-  d.append(h('div', { class: 'sum' }, h('span', {}, 'Anomaly'), h('span', {}, fmt(an.score, 1))));
   d.append(h('p', { class: 'note' },
-    `Normal = ${an.climoYears} years (${an.climoPeriod}) of hourly ERA5 data for this spot, this date ±7 days, this hour ±1. `,
-    'Anomaly = 33.3 × Σ weight × |z|; 100 means conditions average 3 standard deviations from normal. ',
-    `Not included (no 30-year record): ${an.noClimatology.map((x) => x.label.toLowerCase()).join(', ')}.`));
+    `Not included (no 30-year record): ${an.noClimatology.map((x) => x.label.toLowerCase()).join(', ')}. `,
+    'Numbers are rounded for display; a last digit can differ by 1.'));
+  syncExpandAll(d);
+}
+
+/* ------------------------------------------------------------------ */
+/* "Show the math" pieces                                              */
+/* ------------------------------------------------------------------ */
+const openMath = new Set(); // which panels are open; kept when the screen refreshes
+
+function mathDetails(key, summaryKids, bodyKids) {
+  const det = h('details', { class: 'math', 'data-k': key },
+    h('summary', {}, ...summaryKids),
+    h('div', { class: 'math-body' }, ...bodyKids));
+  if (openMath.has(key)) det.open = true;
+  det.addEventListener('toggle', () => {
+    if (det.open) openMath.add(key); else openMath.delete(key);
+    syncExpandAll(det.closest('.detail'));
+  });
+  return det;
+}
+
+/** A collapsible group of rows (the 0-point and missing factors). */
+function group(key, title, sub, list) {
+  return mathDetails(key, [
+    h('span', { class: 'row-top' }, h('span', { class: 'row-name' }, title), h('span', { class: 'open-hint grp' })),
+    h('span', { class: 'row-val' }, sub),
+  ], [list]);
+}
+
+function stepsList(steps) {
+  const dl = h('dl', { class: 'steps' });
+  for (const s of steps) dl.append(h('dt', {}, s.label), h('dd', { class: s.math ? 'eqn' : null }, s.text));
+  return dl;
+}
+
+/** Where "s" sits between "starts counting" (0) and severe (1); the line keeps going past 1. */
+function sScale({ s, start, severe }) {
+  const span = Math.max(1.25, s * 1.15);
+  const p = (v) => (v / span) * 100;
+  const sevLeft = p(1);
+  return h('div', { class: 'scale', 'aria-hidden': 'true' },
+    h('span', { class: 'sc-track' }, h('span', { class: 'sc-fill', style: `width:${p(s)}%` })),
+    h('span', { class: 'sc-tick', style: `left:${sevLeft}%` }),
+    h('span', { class: 'sc-dot', style: `left:${p(s)}%` }),
+    h('span', { class: 'sc-lab start' }, `0 at ${start}`),
+    h('span', { class: `sc-lab${sevLeft < 45 ? ' above' : ''}${sevLeft > 80 ? ' end' : ''}`, style: `left:${sevLeft}%` }, `1 at ${severe}`),
+  );
+}
+
+/** Where "now" sits against the 30-year normal, in standard deviations. */
+function zScale({ z, normal }) {
+  const lim = Math.max(3, Math.ceil(Math.abs(z) + 0.25));
+  const p = (v) => ((v + lim) / (2 * lim)) * 100;
+  const step = lim <= 4 ? 1 : lim <= 8 ? 2 : Math.ceil(lim / 4);
+  const host = h('div', { class: 'scale zs', 'aria-hidden': 'true' },
+    h('span', { class: 'sc-track' }),
+    h('span', { class: 'zs-band two', style: `left:${p(-2)}%;width:${p(2) - p(-2)}%` }),
+    h('span', { class: 'zs-band one', style: `left:${p(-1)}%;width:${p(1) - p(-1)}%` }),
+    h('span', { class: 'sc-tick mid', style: `left:${p(0)}%` }),
+    h('span', { class: 'sc-dot', style: `left:${p(Math.max(-lim, Math.min(lim, z)))}%` }),
+    h('span', { class: 'sc-lab above mid', style: `left:${p(0)}%` }, `normal ${normal}`),
+  );
+  for (let v = -Math.floor(lim / step) * step; v <= lim; v += step) {
+    if (v === 0) continue;
+    const edge = p(v) < 6 ? ' start' : p(v) > 94 ? ' end' : '';
+    host.append(h('span', { class: `sc-lab${edge}`, style: edge === ' start' ? 'left:0' : `left:${p(v)}%` }, `${v > 0 ? '+' : MINUS}${Math.abs(v)}σ`));
+  }
+  return host;
+}
+
+function expandAllButton() {
+  const b = h('button', { class: 'expand-all', type: 'button' }, 'Open all');
+  b.addEventListener('click', () => {
+    const panel = b.closest('.detail');
+    const all = [...panel.querySelectorAll('details.math')];
+    const open = !all.every((x) => x.open);
+    for (const x of all) x.open = open; // each fires 'toggle', which remembers it
+    syncExpandAll(panel);
+  });
+  return b;
+}
+
+function syncExpandAll(panel) {
+  if (!panel) return;
+  const b = panel.querySelector('.expand-all');
+  if (!b) return;
+  const all = [...panel.querySelectorAll('details.math')];
+  b.textContent = all.length && all.every((x) => x.open) ? 'Close all' : 'Open all';
 }
 
 function renderAlerts(r) {
@@ -349,7 +497,7 @@ function wireToggle(btnId, panelId) {
     const open = btn.getAttribute('aria-expanded') !== 'true';
     btn.setAttribute('aria-expanded', String(open));
     panel.hidden = !open;
-    btn.querySelector('.tap-hint').textContent = open ? 'Tap to hide' : (btnId === 'anomaly-toggle' && state.report?.anomaly?.climoPeriod ? `vs ${state.report.anomaly.climoPeriod} at ${state.report.anomaly.localHour}:00 · tap for breakdown` : 'Tap for breakdown');
+    btn.querySelector('.tap-hint').textContent = open ? 'Hide the calculation' : 'See the calculation';
   });
 }
 
