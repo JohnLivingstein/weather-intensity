@@ -60,3 +60,36 @@ test('likely range uses the model weights when given', () => {
   assert.equal(plain.hi, 20, 'unweighted: the 5 high runs are outvoted, no upside');
   assert.ok(weighted.hi > 20, 'weighted: the second model\'s higher view widens the range');
 });
+
+test('finer-grid models count more: weight = 25 km ÷ grid spacing, shared by that model\'s runs', async () => {
+  const { modelWeight, prepareEnsemble, ENSEMBLE_MODELS } = await import('../js/data.js');
+  assert.equal(modelWeight(25), 1);
+  assert.equal(modelWeight(12.5), 2, 'twice as fine counts twice as much');
+  assert.ok(Math.abs(modelWeight(13) - 25 / 13) < 1e-12);
+  assert.equal(modelWeight(undefined), 1);
+  assert.deepEqual(ENSEMBLE_MODELS.map((m) => [m.label, m.km]), [['GFS', 25], ['ECMWF', 25], ['ICON', 13], ['GEM', 25], ['UKMO', 20]]);
+
+  // ECMWF-like model: 51 runs, 25 km. ICON-like: 40 runs, 13 km (km comes from the model list for older caches).
+  const run = () => ({ t: [50] });
+  const ens = prepareEnsemble({ models: [
+    { key: 'ecmwf_ifs025', label: 'ECMWF', times: [0], members: Array.from({ length: 51 }, run) },
+    { key: 'icon_seamless', label: 'ICON', times: [0], members: Array.from({ length: 40 }, run) },
+  ] });
+  const total = (key) => ens.members.filter((m) => m.model === key).reduce((t, m) => t + m.weight, 0);
+  assert.ok(Math.abs(total('ecmwf_ifs025') - 1) < 1e-9, 'all 51 runs together count 1');
+  assert.ok(Math.abs(total('icon_seamless') - 25 / 13) < 1e-9, 'all 40 runs together count 1.92');
+  assert.equal(ens.models.find((m) => m.key === 'icon_seamless').km, 13);
+});
+
+test('the likely range leans toward the finer-grid model when models disagree', async () => {
+  const { modelWeight } = await import('../js/data.js');
+  // coarse model's runs say ~20, fine model's runs say ~60
+  const coarse = Array.from({ length: 20 }, (_, i) => 18 + i * 0.2);
+  const fine = Array.from({ length: 20 }, (_, i) => 58 + i * 0.2);
+  const values = [...coarse, ...fine];
+  const equal = values.map(() => 1 / 20);
+  const byRes = [...coarse.map(() => modelWeight(25) / 20), ...fine.map(() => modelWeight(13) / 20)];
+  const { weightedPercentile } = await import('../js/uncertainty.js');
+  assert.ok(weightedPercentile(values, byRes, 50) > weightedPercentile(values, equal, 50), 'median moves toward the fine model');
+  assert.ok(weightedPercentile(values, byRes, 50) > 50);
+});

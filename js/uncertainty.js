@@ -2,8 +2,9 @@
 // The same Impact formula is run on every member of several models'
 // ensembles (GFS, ECMWF, ICON, GEM, UKMO: 161 slightly different versions of
 // the forecast). How far apart their scores land says how sure the forecast
-// is. Each model counts equally, however many members it has. Pure
-// functions; see METHODOLOGY.md §5 ("How sure is the forecast?").
+// is. A model's runs share its weight, however many runs it has, and models
+// with finer grids weigh more (data.js modelWeight). Pure functions; see
+// METHODOLOGY.md §5 ("How sure is the forecast?").
 
 /** p-th percentile (0–100) of numbers, linear interpolation between ranks. */
 export function percentile(values, p) {
@@ -15,8 +16,8 @@ export function percentile(values, p) {
 }
 
 /**
- * p-th percentile (0–100) where each value carries a weight (members of a
- * model with fewer members weigh more, so every model counts equally). Each
+ * p-th percentile (0–100) where each value carries a weight (a run's share of
+ * its model's weight: fewer runs, more each; finer grid, more in total). Each
  * value sits at the middle of its share of the total weight; interpolates
  * between neighbours.
  */

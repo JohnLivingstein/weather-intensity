@@ -522,18 +522,23 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 
 A forecast can be confident or shaky, so the app also runs the same Impact formula on **five weather models' ensembles**. Each ensemble is many versions of one model's forecast, started from slightly different conditions:
 
-| Model | From | Runs |
-|---|---|---:|
-| GFS | US (NOAA) | 31 |
-| ECMWF | Europe | 51 |
-| ICON | Germany (DWD) | 40 |
-| GEM | Canada | 21 |
-| UKMO | UK (Met Office) | 18 |
-| **Total** | | **161** |
+| Model | From | Runs | Grid (North America) | Weight | Share |
+|---|---|---:|---:|---:|---:|
+| ICON | Germany (DWD) | 40 | ~13 km | 1.92 | 31% |
+| UKMO | UK (Met Office) | 18 | 20 km | 1.25 | 20% |
+| GFS | US (NOAA) | 31 | 25 km | 1 | 16% |
+| ECMWF | Europe | 51 | 25 km | 1 | 16% |
+| GEM | Canada | 21 | 25 km | 1 | 16% |
+| **Total** | | **161** | | **6.17** | **100%** |
+
+Grid spacings are those of the data Open-Meteo serves for North America, from its ensemble documentation. ECMWF runs its model at 9 km, but outside Europe the free service delivers it on a 0.25° (~25 km) grid, so that is what the app gets.
 
 Where the runs agree, the forecast is solid; where they scatter, it isn't. All five come from Open-Meteo's free ensemble service.
 
-- **Each model counts equally**, however many runs it has: every run is weighted 1 ÷ (that model's run count). Otherwise ECMWF's 51 runs would outvote UKMO's 18.
+- **Finer-grid models count more:** a model's weight is 25 km ÷ its grid spacing, so a grid twice as fine counts twice as much. Finer grids resolve thunderstorms, lake-effect bands, terrain and the edges of snow and rain more sharply, which is what the score is most sensitive to.
+- **A model's runs share its weight**, however many runs it has: each run counts (model weight) ÷ (that model's run count). Otherwise ECMWF's 51 runs would outvote UKMO's 18.
+- **Only models with runs for that hour count.** ICON's runs reach about 7½ days and UKMO's 8, so on the last day the remaining models share the weight. The day panel lists how much each model counts that day.
+- **Not yet used:** NOAA's 3 km RRFS ensemble for the lower 48 states (5 runs, 2½ days) is listed by Open-Meteo but returns no data yet. At 3 km it would count 8.3 when added.
 - **What each run supplies:** temperature, humidity, wind, gusts, precipitation, snowfall, cloud cover and pressure. Thunder, visibility, ice, air quality, UV and alerts don't vary between runs, so they stay as in the main forecast. Runs don't say what type of precipitation falls, so each one goes by its own temperature, except freezing rain or sleet in the main forecast, which is kept.
 - **Gusts for ICON and GEM**, which don't provide them: each run's gusts are its own wind times the main forecast's gust factor for that hour (gust ÷ wind, kept between 1 and 2.5).
 - **The likely range:** take the runs' weighted 10th, 50th and 90th percentile scores and lay that spread around the app's own score:
@@ -546,7 +551,7 @@ Where the runs agree, the forecast is solid; where they scatter, it isn't. All f
 
   The range always contains the number shown. It stays lopsided when the forecast is, e.g. "probably 45, but a lot more snow is possible".
 - **A day's ± (on its tile and in its panel)** uses each run's own worst hour that day. It therefore includes uncertainty about *when* the worst hour comes, and can be wider than the range for any one hour.
-- **The day panel** names the factor the runs disagree about most at the day's peak, and shows **what each model says**: the median of that model's own runs' worst hour that day, e.g. "GEM 35 · UKMO 34 · ICON 19 · GFS 18 · ECMWF 16". When the models split like that, the day is genuinely uncertain.
+- **The day panel** names the factor the runs disagree about most at the day's peak (using the same weights), and shows **what each model says**: the median of that model's own runs' worst hour that day, e.g. "GEM 35 · UKMO 34 · ICON 19 · GFS 18 · ECMWF 16". When the models split like that, the day is genuinely uncertain.
 - **The main number doesn't come from the ensembles.** It comes from the NWS forecast, which is itself built by blending many models (the National Blend of Models), with Open-Meteo's best-match model filling gaps. The ensembles only measure how sure that number is.
 - **Download:** the ensembles are about 1.3 MB, so they're downloaded at most every 6 hours and kept in the browser's larger storage (IndexedDB). "Now" has no range, because it is observed.
 

@@ -414,14 +414,29 @@ export function openMeteoAirQualityUrl(lat, lon, pastDays = 31) {
  * The ensemble models used for the ± ranges. Each is many slightly different
  * runs of one forecast model; together they show how sure the forecast is.
  * ICON and GEM don't provide gusts (their runs estimate them, see report.js).
+ * km: the grid spacing of the data Open-Meteo serves for North America (its
+ * ensemble documentation). Finer grids resolve storms, lake effect and
+ * terrain better, so they count more (see modelWeight).
  */
 export const ENSEMBLE_MODELS = [
-  { key: 'gfs025', label: 'GFS', from: 'US' },
-  { key: 'ecmwf_ifs025', label: 'ECMWF', from: 'Europe' },
-  { key: 'icon_seamless', label: 'ICON', from: 'Germany' },
-  { key: 'gem_global', label: 'GEM', from: 'Canada' },
-  { key: 'ukmo_global_ensemble_20km', label: 'UKMO', from: 'UK' },
+  { key: 'gfs025', label: 'GFS', from: 'US', km: 25 },
+  { key: 'ecmwf_ifs025', label: 'ECMWF', from: 'Europe', km: 25 },
+  { key: 'icon_seamless', label: 'ICON', from: 'Germany', km: 13 },
+  { key: 'gem_global', label: 'GEM', from: 'Canada', km: 25 },
+  { key: 'ukmo_global_ensemble_20km', label: 'UKMO', from: 'UK', km: 20 },
 ];
+
+/** Grid spacing a model counts 1 at. */
+export const REFERENCE_KM = 25;
+
+/**
+ * How much one model counts in the ± ranges: 25 km ÷ its grid spacing, so a
+ * grid twice as fine counts twice as much (ICON at 13 km counts 1.92, UKMO at
+ * 20 km 1.25, the 25 km models 1). Linear, like the scores.
+ */
+export function modelWeight(km) {
+  return Number.isFinite(km) && km > 0 ? REFERENCE_KM / km : 1;
+}
 
 export function openMeteoEnsembleUrl(lat, lon, model = 'gfs025') {
   return 'https://ensemble-api.open-meteo.com/v1/ensemble?' + new URLSearchParams({
@@ -452,17 +467,20 @@ export function parseEnsemble(json) {
 
 /**
  * Stored ensemble (one entry per model) → a flat list of members, each with
- * its model, an hour → position map, and a weight of 1 / (members in its
- * model) so every model counts equally.
+ * its model, an hour → position map, and a weight of (its model's weight) ÷
+ * (members in its model): a model's runs share its weight, so ECMWF's 51 runs
+ * don't outvote UKMO's 18, and finer-grid models count more.
  */
-function prepareEnsemble(raw) {
+export function prepareEnsemble(raw) {
   const models = [];
   const members = [];
   for (const m of raw.models || []) {
     const idx = new Map(m.times.map((t, i) => [t, i]));
     const n = m.members.length;
-    models.push({ key: m.key, label: m.label, from: m.from, n });
-    for (const mem of m.members) members.push({ ...mem, model: m.key, idx, weight: 1 / n });
+    const km = m.km ?? ENSEMBLE_MODELS.find((d) => d.key === m.key)?.km ?? REFERENCE_KM; // older caches have no km
+    const weight = modelWeight(km);
+    models.push({ key: m.key, label: m.label, from: m.from, n, km, weight });
+    for (const mem of m.members) members.push({ ...mem, model: m.key, idx, weight: weight / n });
   }
   return { fetchedAt: raw.fetchedAt, failed: raw.failed || [], models, members };
 }

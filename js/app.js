@@ -646,7 +646,7 @@ function renderDayDetail(g, items, r) {
     const why = dayInfo.driver
       ? ` They disagree most about ${lowerFirst(dayInfo.driver.label)}: ${fmt(dayInfo.driver.lo, 0)}–${fmt(dayInfo.driver.hi, 0)} points.`
       : '';
-    const runs = rg.models > 1 ? `${rg.members} forecast runs from ${rg.models} models (each model counted equally)` : `${rg.members} forecast runs`;
+    const runs = rg.models > 1 ? `${rg.members} forecast runs from ${rg.models} models (finer-grid models count more)` : `${rg.members} forecast runs`;
     panel.append(h('p', { class: 'day-range' },
       h('strong', {}, `Likely ${shown(rg.lo)}–${shown(rg.hi)} (±${Math.round(rg.pm)}). `),
       `That's the middle 80% of ${runs}, laid around this score.${why}`));
@@ -654,6 +654,10 @@ function renderDayDetail(g, items, r) {
       panel.append(h('p', { class: 'day-models' }, h('strong', {}, 'What each model says: '),
         dayInfo.models.map((m) => `${m.label} ${shown(m.median)}`).join(' · '),
         h('span', { class: 'muted' }, ' (each model\'s typical worst hour that day)')));
+      if (dayInfo.models.every((m) => m.share != null)) {
+        panel.append(h('p', { class: 'day-models muted' }, 'How much each counts, by grid detail: ',
+          [...dayInfo.models].sort((a, b) => b.share - a.share).map((m) => `${m.label} ${m.km} km ${Math.round(m.share * 100)}%`).join(' · '), '.'));
+      }
     }
   }
 

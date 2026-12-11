@@ -576,8 +576,11 @@ export function buildReport(snap, now = Date.now()) {
       // What each model says: the median of its own members' worst hour that day.
       models = snap.ens.models.map((md) => {
         const own = peaks.filter((v, j) => snap.ens.members[j].model === md.key && Number.isFinite(v));
-        return own.length ? { key: md.key, label: md.label, from: md.from, median: weightedPercentile(own, null, 50), n: own.length } : null;
+        return own.length ? { key: md.key, label: md.label, from: md.from, km: md.km, weight: md.weight, median: weightedPercentile(own, null, 50), n: own.length } : null;
       }).filter(Boolean).sort((a, b) => b.median - a.median);
+      // Each model's share of the range that day (finer grids count more; only models with runs that day).
+      const wSum = models.reduce((t, md) => t + (md.weight ?? 1), 0);
+      for (const md of models) md.share = (md.weight ?? 1) / wSum;
     }
     return {
       day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
