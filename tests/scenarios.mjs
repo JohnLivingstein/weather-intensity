@@ -6,7 +6,7 @@ function make({ tempF, dewPointF, windMph, gustMph, ...rest }) {
   return {
     tempF, dewPointF, windMph, gustMph,
     feelsLikeF: feelsLikeF(tempF, rh, windMph),
-    precipRateIn: 0, precipTypes: [], visibilityMi: 10, thunderPct: 0,
+    precipRateIn: 0, precipTypes: [], visibilityMi: 10, thunderPct: 0, hailIn: 0,
     ice12hIn: 0, snow12hIn: 0, aqi: 25, uvIndex: 0, skyPct: 0,
     pressureChange3hMb: 0, alerts: [],
     ...rest,
@@ -59,6 +59,22 @@ export const SCENARIOS = {
       tempF: 34, dewPointF: 33, windMph: 3, gustMph: 5,
       precipRateIn: 0.04, precipTypes: ['rain'], visibilityMi: 3,
       skyPct: 100, pressureChange3hMb: -0.5,
+    }),
+  },
+  heavySnow: {
+    title: 'Heavy snow, about 1 in/hr, 22°F with 36 mph gusts (no alert)',
+    conditions: make({
+      tempF: 22, dewPointF: 18, windMph: 20, gustMph: 36,
+      precipRateIn: 0.09, precipTypes: ['snow'], visibilityMi: 0.4, snow12hIn: 9,
+      skyPct: 100, pressureChange3hMb: -3, aqi: 20,
+    }),
+  },
+  severeHail: {
+    title: 'Severe thunderstorm with 2 in hail (no alert counted)',
+    conditions: make({
+      tempF: 78, dewPointF: 66, windMph: 20, gustMph: 60,
+      precipRateIn: 0.4, precipTypes: ['rain'], thunderPct: 100, hailIn: 2,
+      visibilityMi: 1.5, skyPct: 100, pressureChange3hMb: 2, aqi: 30,
     }),
   },
   muggyThunder: {

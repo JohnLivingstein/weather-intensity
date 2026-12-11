@@ -4,7 +4,7 @@
 import { computeImpact, computeAnomaly, fmt } from '../js/scoring.js';
 import { SCENARIOS } from '../tests/scenarios.mjs';
 
-const pick = ['mildSunny', 'blizzard', 'freezingRainCalm', 'historicBlizzard'];
+const pick = ['mildSunny', 'blizzard', 'freezingRainCalm', 'historicBlizzard', 'heavySnow', 'severeHail'];
 for (const key of pick) {
   const s = SCENARIOS[key];
   const r = computeImpact(s.conditions);

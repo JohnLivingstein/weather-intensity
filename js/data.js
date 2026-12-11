@@ -201,13 +201,35 @@ const INTENSITY_RATE = {
   snow: { light: 0.02, moderate: 0.05, heavy: 0.1 },
 };
 
+/** "2.00", "Up to 1.75", "0.88" → inches; null when absent or unreadable. */
+export function parseHailSize(v) {
+  const m = String(v ?? '').match(/(\d*\.?\d+)/);
+  const x = m ? Number(m[1]) : NaN;
+  return Number.isFinite(x) && x > 0 ? x : null;
+}
+
+/** Hail size from a METAR's remarks ("RMK … GR 1 3/4"), in inches; null when not given. */
+export function hailSizeFromMetar(raw) {
+  const rmk = String(raw || '').split(/\sRMK\s/)[1];
+  if (!rmk) return null;
+  const m = rmk.match(/(?:^|\s)GR\s+(?:(\d+)\s+(\d)\/(\d)|(\d)\/(\d)|(\d+))(?=\s|$)/);
+  if (!m) return null;
+  if (m[1]) return Number(m[1]) + Number(m[2]) / Number(m[3]);
+  if (m[4]) return Number(m[4]) / Number(m[5]);
+  return Number(m[6]);
+}
+
 function parseObservation(f) {
   const p = f.properties || {};
   const types = [];
   let thunder = false;
   let impliedRate = 0;
+  let hail = null; // 'hail' | 'small' when the station reports it
   for (const w of p.presentWeather || []) {
     const word = String(w.weather || '');
+    const rawWx = String(w.rawString || '');
+    if (word === 'hail' || /GR/.test(rawWx)) hail = 'hail';
+    else if ((word === 'small_hail' || /GS/.test(rawWx)) && !hail) hail = 'small';
     if (word.includes('thunderstorm') || String(w.modifier || '').includes('thunderstorm')) thunder = true;
     const type = precipTypeFromWord(word, w.modifier);
     if (!type) continue;
@@ -237,6 +259,8 @@ function parseObservation(f) {
     precipTypes: types,
     impliedRateIn: impliedRate,
     thunder,
+    hail,
+    hailSizeIn: hailSizeFromMetar(p.rawMessage),
     skyPct: sky,
     text: p.textDescription || '',
   };
@@ -414,6 +438,9 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
           id: p.id, event: p.event, severity: p.severity, urgency: p.urgency, headline: p.headline,
           onset: p.onset, ends: p.ends, effective: p.effective, expires: p.expires, sender: p.senderName,
           damageThreat: (prm.tornadoDamageThreat || prm.flashFloodDamageThreat || prm.thunderstormDamageThreat || [])[0] || null,
+          tornadoDamageThreat: (prm.tornadoDamageThreat || [])[0] || null,
+          tornadoDetection: (prm.tornadoDetection || [])[0] || null,
+          maxHailSizeIn: parseHailSize((prm.maxHailSize || [])[0]),
         };
       });
       onProgress('nws-alerts');

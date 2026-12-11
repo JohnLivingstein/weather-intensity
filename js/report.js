@@ -3,7 +3,7 @@
 // then the NWS forecast grid, then the Open-Meteo model), runs the scoring
 // engine for now and for each of the next 24 hours, and explains gaps.
 
-import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, NO_CLIMATOLOGY, IMPACT_FACTORS } from './scoring.js';
+import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL } from './scoring.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
   omSumBetween, pressureChange3h, precipTypeFromWmo, localParts,
@@ -23,14 +23,14 @@ export const SOURCE_NAMES = {
 // Which sources can supply each Impact factor (used to explain gaps).
 const FACTOR_SOURCES = {
   thermal: ['obs', 'grid', 'om'], precip: ['grid', 'om', 'obs'], gust: ['obs', 'grid', 'om'],
-  wind: ['obs', 'grid', 'om'], visibility: ['obs', 'grid', 'om'], thunder: ['grid', 'om'], ice: ['grid'],
+  wind: ['obs', 'grid', 'om'], visibility: ['obs', 'grid', 'om'], thunder: ['grid', 'om'], hail: ['alerts', 'obs'], ice: ['grid'],
   snow: ['grid', 'om'], airQuality: ['aq'], humidity: ['obs', 'grid', 'om'], uv: ['aq'],
   sky: ['grid', 'obs', 'om'], pressure: ['obs', 'om'],
 };
 // Which condition field feeds each Impact factor.
 const FACTOR_FIELD = {
   thermal: 'feelsLikeF', precip: 'precipRateIn', gust: 'gustMph', wind: 'windMph', visibility: 'visibilityMi',
-  thunder: 'thunderPct', ice: 'ice12hIn', snow: 'snow12hIn', airQuality: 'aqi', humidity: 'dewPointF',
+  thunder: 'thunderPct', hail: 'hailIn', ice: 'ice12hIn', snow: 'snow12hIn', airQuality: 'aqi', humidity: 'dewPointF',
   uv: 'uvIndex', sky: 'skyPct', pressure: 'pressureChange3hMb',
 };
 
@@ -108,6 +108,19 @@ export function forecastConditions(snap, t) {
   const precip12hIn = (pG || pO)?.amount ?? null;
   src.precip12hIn = pG ? windowLabel(GRID, pG) : pO ? windowLabel(OM, pO) : null;
 
+  // Hail: the largest size stated by an NWS alert in effect at this hour.
+  let hailIn = null;
+  if (snap.alerts) {
+    hailIn = 0;
+    src.hailIn = 'NWS alerts (none expects hail)';
+    for (const a of snap.alerts) {
+      if (a.maxHailSizeIn > hailIn && alertActiveAt(a, t)) {
+        hailIn = a.maxHailSizeIn;
+        src.hailIn = `${a.event} (expects hail up to ${a.maxHailSizeIn} in)`;
+      }
+    }
+  }
+
   const aqi = set('aqi', first([omValueAt(aq?.series, 'us_aqi', t), AQ]));
   const uvIndex = set('uvIndex', first([omValueAt(aq?.series, 'uv_index', t), AQ]));
   const pNow = omValueAt(om, 'pressure_msl', t), pThen = omValueAt(om, 'pressure_msl', t - 3 * HOUR);
@@ -116,7 +129,7 @@ export function forecastConditions(snap, t) {
   return {
     conditions: {
       tempF, dewPointF, windMph, gustMph, feelsLikeF: feels, visibilityMi, skyPct, precipRateIn,
-      precipTypes, thunderPct, ice12hIn, snow12hIn, aqi, uvIndex, pressureChange3hMb, alerts: snap.alerts || [],
+      precipTypes, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, uvIndex, pressureChange3hMb, alerts: snap.alerts || [],
     },
     extra: { precip12hIn },
     src,
@@ -170,6 +183,17 @@ export function currentConditions(snap, now) {
     }
     if (obs.precipTypes.length) { c.precipTypes = obs.precipTypes; src.precipTypes = label; }
     if (obs.thunder) { c.thunderPct = 100; c.thunderNow = true; src.thunderPct = `${label} reports thunder`; }
+    // Hail reported at the station: its measured size, else penny size (small hail: below the onset).
+    if (obs.hail) {
+      const size = obs.hailSizeIn ?? (obs.hail === 'small' ? 0.25 : HAIL.unsizedReportIn);
+      if (c.hailIn == null || size > c.hailIn) {
+        c.hailIn = size;
+        src.hailIn = obs.hailSizeIn != null ? `${label} reports ${size} in hail`
+          : obs.hail === 'small' ? `${label} reports small hail` : `${label} reports hail, size not given (counted as ¾ in)`;
+      }
+    } else if (c.hailIn == null) {
+      c.hailIn = 0; src.hailIn = `${label} (no hail reported)`;
+    }
     const pc = pressureChange3h(snap.obsList.filter((o) => now - o.time <= 4 * HOUR));
     if (pc) { c.pressureChange3hMb = pc.change; src.pressureChange3hMb = `Station ${snap.station.id} pressure trend`; }
   }

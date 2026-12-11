@@ -122,7 +122,7 @@ button { font: inherit; color: inherit; }
 .band-label { display: inline-flex; align-items: center; gap: 10px; font-weight: 800; font-size: clamp(24px, 7.5vw, 36px); line-height: 1.1; }
 .anomaly-btn .band-label { font-size: clamp(20px, 6vw, 28px); }
 .swatch { width: 18px; height: 18px; border-radius: 5px; background: var(--track); flex: none; }
-.tap-hint { display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 15px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--hair); }
+.tap-hint { white-space: nowrap; display: inline-flex; align-items: center; gap: 8px; color: var(--text); font-size: 15px; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--hair); }
 .tap-hint::after, .open-hint::after {
   content: ''; width: 7px; height: 7px; border-right: 2.5px solid currentColor; border-bottom: 2.5px solid currentColor;
   transform: translateY(-2px) rotate(45deg); flex: none;

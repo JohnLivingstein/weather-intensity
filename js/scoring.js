@@ -67,8 +67,8 @@ export function feelsLikeF(tF, rh, windMph) {
 
 // Multiplier = 0.30 in/hr ÷ (the liquid-equivalent rate at which that type is
 // as dangerous as 0.30 in/hr of heavy rain). See METHODOLOGY.md §3.2.
-// Hail is scored as rain: most of the water in a hailstorm is rain, and the
-// storm itself is captured by the thunder and gust factors and NWS warnings.
+// Hail's water is scored as rain here; the stones themselves are scored by
+// the Hail factor (size from the NWS warning or a station report).
 export const PRECIP_TYPES = {
   rain:         { label: 'Rain',          multiplier: 1,  severeRate: 0.30 },
   snow:         { label: 'Snow',          multiplier: 6,  severeRate: 0.05 },
@@ -106,15 +106,24 @@ export const THERMAL = {
   heatReferenceF: 105,      // NWS Extreme Heat Warning heat index (Great Lakes offices)
 };
 export const PRECIP_REFERENCE_IN_HR = 0.30; // NWS/AMS "heavy rain" rate
+// Hail is scored on the stone's size squared: damage climbs much faster than
+// width (a 2 in stone carries about 16× the energy of a 1 in one), and size²
+// is the middle ground that keeps softball hail below a hurricane eyewall.
+export const HAIL = {
+  onsetIn: 0.5,          // marble: below this, hail rarely damages anything
+  referenceIn: 1.0,      // quarter: the NWS severe-thunderstorm hail criterion
+  unsizedReportIn: 0.75, // a station reports hail but gives no size: counted as penny size
+};
 
 /**
- * Impact factors. Weights sum to 100. Each `measure` turns a conditions
+ * Impact factors. Weights sum to 100 (the 13 original weights were trimmed
+ * about 10% to make room for hail). Each `measure` turns a conditions
  * object into { value, onset, reference, display } or null when the input is
  * missing. `value`, `onset` and `reference` are in the factor's own unit.
  */
 export const IMPACT_FACTORS = [
   {
-    key: 'thermal', label: 'Feels-like temperature', weight: 22, unit: '°F',
+    key: 'thermal', label: 'Feels-like temperature', weight: 20, unit: '°F',
     inputs: ['feelsLikeF'],
     measure(c) {
       if (c.feelsLikeF == null) return null;
@@ -132,7 +141,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'precip', label: 'Precipitation', weight: 20, unit: 'in/hr rain-equiv.',
+    key: 'precip', label: 'Precipitation', weight: 18, unit: 'in/hr rain-equiv.',
     inputs: ['precipRateIn'],
     measure(c) {
       if (c.precipRateIn == null) return null;
@@ -155,7 +164,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'gust', label: 'Wind gusts', weight: 9, unit: 'mph',
+    key: 'gust', label: 'Wind gusts', weight: 8, unit: 'mph',
     inputs: ['gustMph'],
     measure(c) {
       const g = c.gustMph ?? c.windMph;
@@ -164,7 +173,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'wind', label: 'Sustained wind', weight: 6, unit: 'mph',
+    key: 'wind', label: 'Sustained wind', weight: 5, unit: 'mph',
     inputs: ['windMph'],
     measure(c) {
       if (c.windMph == null) return null;
@@ -172,7 +181,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'visibility', label: 'Visibility', weight: 10, unit: 'mi',
+    key: 'visibility', label: 'Visibility', weight: 9, unit: 'mi',
     inputs: ['visibilityMi'],
     measure(c) {
       if (c.visibilityMi == null) return null;
@@ -180,11 +189,25 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'thunder', label: 'Thunder chance', weight: 10, unit: '%',
+    key: 'thunder', label: 'Thunder chance', weight: 9, unit: '%',
     inputs: ['thunderPct'],
     measure(c) {
       if (c.thunderPct == null) return null;
       return { value: c.thunderPct, onset: 15, reference: 75, display: c.thunderNow ? 'Thunder reported now' : `${fmt(c.thunderPct, 0)}%`, scaleNote: 'onset 15% → severe 75%' };
+    },
+  },
+  {
+    key: 'hail', label: 'Hail size', weight: 10, unit: 'in² (size squared)',
+    inputs: ['hailIn'],
+    measure(c) {
+      if (c.hailIn == null) return null;
+      const d = Math.max(0, c.hailIn);
+      return {
+        value: d * d, onset: HAIL.onsetIn ** 2, reference: HAIL.referenceIn ** 2,
+        display: d > 0 ? `${fmt(d, Number.isInteger(d) ? 0 : 2)} in hail` : 'None expected',
+        scaleNote: 'onset ½ in → severe 1 in (quarter), scored on size²',
+        hailIn: d,
+      };
     },
   },
   {
@@ -204,7 +227,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'airQuality', label: 'Air quality', weight: 5, unit: 'US AQI',
+    key: 'airQuality', label: 'Air quality', weight: 4, unit: 'US AQI',
     inputs: ['aqi'],
     measure(c) {
       if (c.aqi == null) return null;
@@ -212,7 +235,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'humidity', label: 'Humidity (dew point)', weight: 5, unit: '°F',
+    key: 'humidity', label: 'Humidity (dew point)', weight: 4, unit: '°F',
     inputs: ['dewPointF'],
     measure(c) {
       if (c.dewPointF == null) return null;
@@ -251,6 +274,10 @@ export const IMPACT_FACTORS = [
 /* ------------------------------------------------------------------ */
 
 export const ALERT_FLOORS = { advisory: 40, watch: 55, warning: 75, extreme: 90 };
+// Tornado Warnings get their own, higher minimums, read from the warning's own tags.
+export const TORNADO_FLOORS = { warning: 100, observed: 125, considerable: 150, catastrophic: 200 };
+// Above an alert's minimum the weather still counts: this share of its points is added on top.
+export const WEATHER_ON_TOP = 0.25;
 
 // Alerts that use the NWS system but are not about the weather.
 const NON_WEATHER_EVENTS = [
@@ -260,12 +287,19 @@ const NON_WEATHER_EVENTS = [
   'volcano', 'avalanche',
 ];
 
-/** Floor level for one alert: { level, floor } (floor 0 for statements and non-weather alerts). */
+/** Minimum for one alert: { level, floor } (0 for statements and non-weather alerts). */
 export function alertFloor(alert) {
   const event = String(alert.event || '');
   const e = event.toLowerCase();
   if (NON_WEATHER_EVENTS.some((w) => e.includes(w))) return { level: 'none', floor: 0 };
   const threat = String(alert.damageThreat || '').toUpperCase();
+  if (e.includes('tornado warning')) {
+    const t = String(alert.tornadoDamageThreat || alert.damageThreat || '').toUpperCase();
+    if (t === 'CATASTROPHIC' || e.includes('emergency')) return { level: 'tornadoEmergency', floor: TORNADO_FLOORS.catastrophic };
+    if (t === 'CONSIDERABLE') return { level: 'tornadoConsiderable', floor: TORNADO_FLOORS.considerable };
+    if (String(alert.tornadoDetection || '').toUpperCase() === 'OBSERVED') return { level: 'tornadoObserved', floor: TORNADO_FLOORS.observed };
+    return { level: 'tornado', floor: TORNADO_FLOORS.warning };
+  }
   if (alert.severity === 'Extreme' || e.includes('emergency') || threat === 'CATASTROPHIC') {
     return { level: 'extreme', floor: ALERT_FLOORS.extreme };
   }
@@ -332,7 +366,7 @@ export function bandFor(score) {
 
 /**
  * @param {object} c conditions: feelsLikeF, tempF, windMph, gustMph, precipRateIn,
- *   precipTypes[], visibilityMi, thunderPct, ice12hIn, snow12hIn, aqi, dewPointF,
+ *   precipTypes[], visibilityMi, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, dewPointF,
  *   uvIndex, skyPct, pressureChange3hMb, alerts[]
  * @param {object} [opts] { at: Date|number — time used to decide which alerts are in effect }
  */
@@ -347,15 +381,20 @@ export function computeImpact(c, opts = {}) {
       key: f.key, label: f.label, weight: f.weight, unit: f.unit, missing: false,
       value: m.value, onset: m.onset, reference: m.reference, s, points: f.weight * s,
       display: m.display, scaleNote: m.scaleNote, precipType: m.precipType, multiplier: m.multiplier,
+      hailIn: m.hailIn,
     };
   });
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
   const floor = alertFloorAt(c.alerts, opts.at ?? null);
-  const score = Math.max(raw, floor.floor);
+  // An alert sets a minimum, and the weather still adds a quarter of its points on
+  // top of it, so two warned storms only match if their weather matches. When the
+  // weather alone is higher, the weather wins.
+  const lifted = floor.floor > 0 ? floor.floor + WEATHER_ON_TOP * raw : 0;
+  const score = Math.max(raw, lifted);
   return {
     score, raw, band: bandFor(score),
-    floor: floor.floor > 0 ? floor : null,
-    floorApplied: floor.floor > raw,
+    floor: floor.floor > 0 ? { ...floor, onTop: WEATHER_ON_TOP * raw, lifted } : null,
+    floorApplied: lifted > raw,
     factors,
     missing: factors.filter((f) => f.missing).map((f) => f.key),
   };

@@ -59,6 +59,14 @@ test('precipitation working shows the type multiplier', () => {
   assert.equal(step(explainImpactFactor(f), 'Now').text, '0.08 in/hr of snow × 6 (snow multiplier) = 0.48 in/hr rain-equivalent');
 });
 
+test('hail working squares the stone size', () => {
+  const f = computeImpact(SCENARIOS.severeHail.conditions).factors.find((x) => x.key === 'hail');
+  const x = explainImpactFactor(f);
+  assert.equal(step(x, 'Now').text, '2 in stones, scored on size²: 2 × 2 = 4');
+  assert.equal(step(x, 'Share of the way').text, '(4 − 0.25) ÷ (1 − 0.25) = 3.75 ÷ 0.75 = 5.000');
+  assert.equal(step(x, 'Points').text, 'weight × s = 10 × 5.000 = 50.00');
+});
+
 test('a missing factor explains itself and has no fake working', () => {
   const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, aqi: null }).factors.find((x) => x.key === 'airQuality');
   const x = explainImpactFactor(f);
@@ -105,4 +113,11 @@ test('sum line and shown score', () => {
   assert.equal(sumLine([0, 0], 0), '0 = 0.00');
   assert.equal(shownScore(19.9999999999), 20);
   assert.equal(shownScore(19.99), 19);
+});
+
+test('hail working keeps enough places that each step follows from the one before', () => {
+  const f = computeImpact({ ...SCENARIOS.severeHail.conditions, hailIn: 1.75 }).factors.find((x) => x.key === 'hail');
+  const x = explainImpactFactor(f);
+  assert.equal(step(x, 'Now').text, '1.75 in stones, scored on size²: 1.75 × 1.75 = 3.0625');
+  assert.equal(step(x, 'Share of the way').text, '(3.0625 − 0.25) ÷ (1 − 0.25) = 2.8125 ÷ 0.75 = 3.750');
 });

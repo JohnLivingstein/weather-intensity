@@ -194,7 +194,7 @@ function renderImpact(r) {
   const fn = $('impact-floor');
   if (imp.floorApplied) {
     fn.hidden = false;
-    fn.textContent = `Raised to ${imp.floor.floor} by the ${imp.floor.alert.event} (weather alone: ${fmt(imp.raw, 1)})`;
+    fn.textContent = `${imp.floor.alert.event}: minimum ${imp.floor.floor} + ¼ of the weather's ${fmt(imp.raw, 1)}`;
   } else {
     fn.hidden = true;
   }
@@ -214,9 +214,10 @@ function renderImpact(r) {
       h('span', { class: 'calc-sub' }, scored.length
         ? `${scored.length} of ${imp.factors.length} factors add points; the other ${imp.factors.length - scored.length} add 0.`
         : 'No factor is past the point where it starts to count.')),
-    h('dt', {}, 'NWS alert floor'),
+    h('dt', {}, 'NWS alert'),
     h('dd', {}, imp.floor
-      ? h('span', { class: 'eqn' }, `${imp.floor.alert.event}: at least ${imp.floor.floor}. Larger of ${fixed(imp.raw, 2)} and ${imp.floor.floor} = ${fixed(imp.score, 2)}`)
+      ? [h('span', { class: 'eqn' }, `${imp.floor.floor} + ${fixed(imp.raw, 2)} ÷ 4 = ${fixed(imp.floor.lifted ?? imp.floor.floor, 2)}`),
+        h('span', { class: 'calc-sub' }, `${imp.floor.alert.event}: minimum ${imp.floor.floor}, plus a quarter of the weather on top. ${imp.floorApplied ? `That beats the weather alone (${fixed(imp.raw, 2)}), so it is the score.` : `The weather alone (${fixed(imp.raw, 2)}) is higher, so the weather is the score.`}`)]
       : 'None in effect, so the weather total is the score.'),
     h('dt', {}, 'Shown as'),
     h('dd', {}, h('span', { class: 'eqn' }, `${shownScore(imp.score)}`), h('span', { class: 'calc-sub inl' }, ', rounded down so it never crosses into the next band')),
@@ -224,7 +225,7 @@ function renderImpact(r) {
     h('dd', {}, `${imp.band.label} (${bandRange(bi)})`),
   );
   d.append(h('div', { class: 'calc-head' }, h('h3', {}, 'How the score is worked out'), expandAllButton()), eq);
-  d.append(h('p', { class: 'note formula' }, 'Each factor: s = (now − starts counting) ÷ (severe − starts counting), never below 0, with no top limit. Points = weight × s. The 13 weights add up to 100.'));
+  d.append(h('p', { class: 'note formula' }, `Each factor: s = (now − starts counting) ÷ (severe − starts counting), never below 0, with no top limit. Points = weight × s. The ${imp.factors.length} weights add up to 100.`));
 
   d.append(h('h3', {}, `Adding points (${scored.length})`));
   const ul = h('ul', { class: 'rows' });
@@ -480,7 +481,7 @@ function renderData(r) {
   if (m.length) {
     miss.append(h('p', {}, h('strong', {}, 'Missing right now: '), m.map((f) => f.label).join(', '), '. These count as 0 until data returns.'));
   } else {
-    miss.append(h('p', {}, 'All 13 Impact factors have data.'));
+    miss.append(h('p', {}, `All ${r.impact.factors.length} Impact factors have data.`));
   }
   const loc = r.location;
   miss.append(h('p', { class: 'muted' },
@@ -497,7 +498,7 @@ function wireToggle(btnId, panelId) {
     const open = btn.getAttribute('aria-expanded') !== 'true';
     btn.setAttribute('aria-expanded', String(open));
     panel.hidden = !open;
-    btn.querySelector('.tap-hint').textContent = open ? 'Hide the calculation' : 'See the calculation';
+    btn.querySelector('.tap-hint').textContent = open ? 'Hide the math' : 'Show the math';
   });
 }
 

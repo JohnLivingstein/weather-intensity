@@ -48,7 +48,7 @@ python -m http.server 8765           # serve locally, then open http://localhost
 
 | File | What it does |
 |---|---|
-| `js/scoring.js` | The scoring engine: factors, onsets, references, weights, alert floors, bands. Pure functions. |
+| `js/scoring.js` | The scoring engine: factors, onsets, references, weights, alert minimums (tornado tags included), bands. Pure functions. |
 | `js/data.js` | Fetches and normalizes NWS and Open-Meteo data. |
 | `js/climate.js` | Builds and caches the 30-year hourly climatology. |
 | `js/explain.js` | Turns each scored factor into the step-by-step working shown under **Show the math**. Pure functions. |

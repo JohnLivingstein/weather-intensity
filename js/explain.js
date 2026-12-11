@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, fmt } from './scoring.js';
 
 export const MINUS = '−';
 
@@ -38,7 +38,7 @@ const UNIT = {
   wind: (x) => `${x} mph`,
   visibility: (x) => `${x} mi`,
   thunder: (x) => `${x}%`,
-  hail: (x) => `${x} in`,
+  hail: (x) => `${x} in²`,
   ice: (x) => `${x} in`,
   snow: (x) => `${x} in`,
   airQuality: (x) => `AQI ${x}`,
@@ -55,7 +55,6 @@ const SEVERE_WHY = {
   wind: 'NWS High Wind Warning',
   visibility: 'NWS Dense Fog Advisory / Blizzard Warning',
   thunder: 'NWS: storms expected',
-  hail: 'NWS severe hail, quarter size',
   ice: 'NWS Ice Storm Warning',
   snow: 'NWS Winter Storm Warning',
   airQuality: 'unhealthy for everyone, EPA',
@@ -91,14 +90,18 @@ function measuredText(f, unit, d) {
     case 'thunder':
       if (/reported/i.test(f.display || '')) return 'Thunder reported now: counted as 100%';
       return unit(num(f.value, d));
-    case 'hail':
-      return f.hailNote ? `${unit(num(f.value, d))} (${f.hailNote})` : unit(num(f.value, d));
+    case 'hail': {
+      const size = f.hailIn ?? Math.sqrt(f.value);
+      if (!(size > 0)) return 'No hail expected: size 0, so size² = 0';
+      return `${num(size, 2)} in stones, scored on size²: ${num(size, 2)} × ${num(size, 2)} = ${num(f.value, d)}`;
+    }
     default:
       return unit(num(f.value, d));
   }
 }
 
 function onsetText(f, unit, d) {
+  if (f.key === 'hail') return `${num(HAIL.onsetIn)} in (marble): size² = ${num(f.onset, d)}`;
   if (f.key === 'thermal') {
     const cold = thermalSide(f) === 'cold';
     return `${num(f.onset, d)}° from ${COMFORT_POINT_F}°F (${num(cold ? COMFORT_POINT_F - f.onset : COMFORT_POINT_F + f.onset)}°F feels-like)`;
@@ -112,6 +115,7 @@ function severeText(f, unit, d) {
     const t = cold ? THERMAL.coldReferenceF : THERMAL.heatReferenceF;
     return `${num(f.reference, d)}° from ${COMFORT_POINT_F}°F (${num(t)}°F, NWS Extreme ${cold ? 'Cold' : 'Heat'} Warning)`;
   }
+  if (f.key === 'hail') return `${num(HAIL.referenceIn)} in (quarter, NWS severe hail): size² = ${num(f.reference, d)}`;
   const why = SEVERE_WHY[f.key];
   return why ? `${unit(num(f.reference, d))} (${why})` : unit(num(f.reference, d));
 }
@@ -125,6 +129,7 @@ function scaleLabels(f, unit, d) {
       severe: `${num(cold ? THERMAL.coldReferenceF : THERMAL.heatReferenceF)}°F`,
     };
   }
+  if (f.key === 'hail') return { start: `${num(HAIL.onsetIn)} in`, severe: `${num(HAIL.referenceIn)} in` };
   return { start: unit(num(f.onset, d)), severe: unit(num(f.reference, d)) };
 }
 
@@ -144,7 +149,7 @@ export function explainImpactFactor(f) {
     return { status: 'missing', steps: [], verdict: 'No data right now, so it counts as 0 until data comes back.' };
   }
   const unit = UNIT[f.key] || ((x) => x);
-  const d = f.key === 'precip' ? 3 : 2;
+  const d = f.key === 'precip' ? 3 : f.key === 'hail' ? 4 : 2; // hail: size² needs 4 places (1.75² = 3.0625)
   // "Lower is worse" (visibility): write it the other way round so both parts stay positive.
   const flipped = f.reference < f.onset;
   const a = flipped ? f.onset - f.value : f.value - f.onset;
