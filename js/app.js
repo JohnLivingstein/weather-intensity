@@ -280,12 +280,13 @@ function appendBreakdown(container, { factors, raw, score = null, floor, heading
       h('span', { class: 'calc-sub' }, scored.length || extras.length
         ? `${scored.length} of ${singles.length} factors add points${extras.length ? `, plus ${extras.join(' and ')}` : ''}; the rest add 0.`
         : 'No factor is past the point where it starts to count.')),
-    h('dt', {}, 'NWS alert'),
+    h('dt', {}, 'Alert minimum'),
     h('dd', {}, floor
       ? [h('span', { class: 'eqn' }, floor.lifted != null ? `${floor.floor} + ${fixed(raw, 2)} ÷ 4 = ${fixed(floor.lifted, 2)}` : `at least ${floor.floor}`),
         h('span', { class: 'calc-sub' }, `${floor.event}: minimum ${floor.floor}${floor.lifted != null ? ', plus a quarter of the weather on top' : ''}. `
+          + (/–level /.test(floor.event) ? 'The weather meets that alert\'s criteria, so it counts as that alert whether or not one was issued. ' : '')
           + (total > raw + 1e-9 ? `That beats the weather alone (${fixed(raw, 2)}), so it is the score.` : `The weather alone (${fixed(raw, 2)}) is higher, so the weather is the score.`))]
-      : 'None in effect, so the weather total is the score.'),
+      : 'No alert in effect and no weather at an alert level, so the weather total is the score.'),
     h('dt', {}, 'Shown as'),
     h('dd', {}, h('span', { class: 'eqn' }, `${shownScore(total)}`), h('span', { class: 'calc-sub inl' }, ', rounded down so it never crosses into the next band')),
     h('dt', {}, 'Band'),
@@ -304,7 +305,7 @@ function appendBreakdown(container, { factors, raw, score = null, floor, heading
   if (reported) {
     container.append(h('h3', { class: 'combo-head' }, 'What actually happened nearby'));
     if (reported.points > 0) container.append(h('ul', { class: 'rows' }, impactRow(reported, maxPts, scope)));
-    else container.append(h('div', { class: 'zero-list' }, 'No storm reports within 15 miles (tornadoes, hail, wind damage, flooding, rain or snow totals).'));
+    else container.append(h('div', { class: 'zero-list' }, 'No storm reports within 15 miles (tornadoes, hail, wind, flooding). Rain and snow totals do not add points: the accumulation factors measure them.'));
   }
   // Combination bonuses: extra points when two hazards happen together.
   container.append(h('h3', { class: 'combo-head' }, 'Worse together'));
@@ -986,7 +987,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 7; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow
+const HISTORY_REV = 9; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1170,7 +1171,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v9:${lat.toFixed(1)},${lon.toFixed(1)}`; // v9: small hail not snow
+const lookupKey = (lat, lon) => `wi-lookup-v10:${lat.toFixed(1)},${lon.toFixed(1)}`; // v10: alert-level weather, polygons, ice, blowing snow, totals
 
 function lookupMessage(text) {
   const panel = $('lookup-result');

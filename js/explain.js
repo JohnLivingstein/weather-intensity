@@ -80,6 +80,12 @@ function measuredText(f, unit, d) {
       if (!(f.value > 0)) return 'Nothing falling: 0 in/hr';
       const mult = f.multiplier || 1;
       const type = (PRECIP_TYPES[f.precipType]?.label || 'Rain').toLowerCase();
+      if (f.precipTerms?.some((t) => t.as === 'beyond') && f.precipIn != null) {
+        const say = (t) => (t.as === 'rain' ? `${num(t.in, 3)} as rain × 1`
+          : t.as === 'beyond' ? `${num(t.in, 3)} beyond that × ${t.mult} (counted like snow)`
+            : `${num(t.in, 3)} × ${t.mult} (${type} multiplier, up to its severe rate of ${num(PRECIP_TYPES[f.precipType].severeRate, 3)} in/hr)`);
+        return `${num(f.precipIn, 3)} in/hr of ${type}: ${f.precipTerms.map(say).join(' + ')} = ${num(f.value, 3)} in/hr rain-equivalent`;
+      }
       if (f.asRainIn > 0 && f.precipIn != null) {
         const typed = f.precipIn - f.asRainIn;
         return `${num(f.precipIn, 3)} in/hr in the station's gauge. The ${type} it reported can hold at most ${num(typed, 3)} in/hr of water, `

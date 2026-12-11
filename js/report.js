@@ -422,7 +422,7 @@ function slimFactor(f, src, reason) {
     points: f.points, s: f.s, display: f.display, scaleNote: f.scaleNote,
     // the numbers "Show the math" needs
     value: f.value, onset: f.onset, reference: f.reference, multiplier: f.multiplier, precipType: f.precipType,
-    precipIn: f.precipIn, asRainIn: f.asRainIn,
+    precipIn: f.precipIn, asRainIn: f.asRainIn, precipTerms: f.precipTerms,
     hailIn: f.hailIn, a: f.a, b: f.b, reports: f.reports,
     source: f.missing ? undefined : sourceFor(f, src) || undefined,
     reason: f.missing ? (f.combo ? f.reason : reason(f.key)) : undefined,

@@ -26,7 +26,8 @@ test('a mild sunny day scores low (Calm, under 20)', () => {
 test('a 10°F blizzard with 40 mph gusts scores high (Severe, 70+) with no alert', () => {
   const r = impact('blizzard');
   assert.ok(r.score >= 70, `blizzard scored ${r.score}`);
-  assert.equal(r.floor, null, 'no alert floor involved');
+  assert.ok(r.raw >= 70, `the weather alone scores ${r.raw}`);
+  assert.equal(r.floor?.alert?.fromWeather, true, 'no issued alert: any minimum comes from the weather itself');
   assert.ok(r.score > 10 * impact('mildSunny').score);
 });
 
@@ -42,7 +43,7 @@ test('freezing rain with otherwise calm conditions still scores high (Severe, 70
   const ice = impact('freezingRainCalm');
   const rain = impact('coldRainTwin');
   assert.ok(ice.score >= 70, `freezing rain scored ${ice.score}`);
-  assert.equal(ice.floor, null, 'no alert floor involved');
+  assert.equal(ice.floor.alert.event, 'Ice Storm Warning–level ice', '¼ in of ice meets the Ice Storm Warning criterion, issued or not');
   // the calm factors really are calm
   for (const k of ['wind', 'gust', 'thunder', 'airQuality', 'humidity', 'uv', 'pressure']) {
     assert.equal(pts(ice, k), 0, `${k} should be 0`);
@@ -151,17 +152,30 @@ for (const [key, field, onset, e, dir] of LINEAR_CASES) {
     const p1 = pts(one, key), p2 = pts(two, key);
     assert.ok(p1 > 0, `${key} should score above onset`);
     assert.ok(Math.abs(p2 - 2 * p1) < 1e-9, `${key}: ${p1} → ${p2}`);
-    // and the total moves by exactly the same amount (nothing else reacts)
-    assert.ok(Math.abs((two.score - one.score) - p1) < 1e-9);
+    // and the weather total moves by exactly the same amount (nothing else reacts)
+    assert.ok(Math.abs((two.raw - one.raw) - p1) < 1e-9);
   });
 }
 
 test('linear: precipitation doubles for every type, including freezing rain', () => {
-  for (const type of ['rain', 'snow', 'sleet', 'freezingRain']) {
-    const a = pts(computeImpact({ ...CALM, precipRateIn: 0.03, precipTypes: [type] }), 'precip');
-    const b = pts(computeImpact({ ...CALM, precipRateIn: 0.06, precipTypes: [type] }), 'precip');
+  for (const [type, lo] of [['rain', 0.03], ['snow', 0.03], ['sleet', 0.01], ['freezingRain', 0.005]]) {
+    const a = pts(computeImpact({ ...CALM, precipRateIn: lo, precipTypes: [type] }), 'precip');
+    const b = pts(computeImpact({ ...CALM, precipRateIn: 2 * lo, precipTypes: [type] }), 'precip');
     assert.ok(Math.abs(b - 2 * a) < 1e-9, type);
   }
+});
+
+test('freezing rain and sleet count at their multiplier up to their severe rate, then like snow (× 6)', () => {
+  const at = (type, rate) => computeImpact({ ...CALM, precipRateIn: rate, precipTypes: [type] }).factors.find((f) => f.key === 'precip');
+  assert.ok(Math.abs(at('freezingRain', 0.012).value - 0.012 * 25) < 1e-12, 'at its severe rate: × 25');
+  assert.ok(Math.abs(at('freezingRain', 0.10).value - (0.012 * 25 + 0.088 * 6)) < 1e-12);
+  assert.ok(Math.abs(at('sleet', 0.10).value - (0.025 * 12 + 0.075 * 6)) < 1e-12);
+  // still a straight line beyond it: each extra 0.1 in/hr adds the same
+  const d1 = at('freezingRain', 0.2).value - at('freezingRain', 0.1).value, d2 = at('freezingRain', 0.3).value - at('freezingRain', 0.2).value;
+  assert.ok(Math.abs(d1 - d2) < 1e-12 && Math.abs(d1 - 0.6) < 1e-12);
+  // 0.25 in/hr of freezing rain no longer outscores an EF5 tornado report (180 points on its own)
+  assert.ok(at('freezingRain', 0.25).points < 180);
+  assert.equal(at('freezingRain', 0.10).display, '0.10 in/hr: 0.012 as freezing rain × 25 + 0.088 more × 6 = 0.83');
 });
 
 test('no cap: factors keep climbing far past their severe reference', () => {
@@ -242,7 +256,7 @@ test('hail is scored on size²: ½ in starts it, 1 in is severe, 2 in is 5× sev
 test('2 in hail scores well above a heavy snowstorm, and bigger hail keeps climbing', () => {
   const snow = impact('heavySnow');
   const hail = impact('severeHail');
-  assert.ok(snow.score >= 70 && snow.score < 90, `snow ${snow.score} (including its blowing-snow bonus)`);
+  assert.ok(snow.score >= 70 && snow.score < 100, `snow ${snow.score} (9 in in 12 h: Winter Storm Warning level)`);
   assert.ok(hail.score >= 100, `2 in hail ${hail.score}`);
   assert.ok(hail.score > snow.score + 30);
   const sizes = [1, 1.75, 2, 2.75, 4].map((d) => computeImpact({ ...SCENARIOS.severeHail.conditions, hailIn: d }).score);
@@ -270,20 +284,20 @@ test('combination bonuses: none when only one of the two hazards is present', ()
   const snowOnly = computeImpact({ ...CALM, precipRateIn: 0.08, precipTypes: ['snow'], snow12hIn: 8 });
   for (const r of [windOnly, snowOnly]) {
     for (const k of COMBINATIONS) assert.equal(combo(r, k.key).points, 0, k.key);
-    assert.ok(Math.abs(r.score - singlesTotal(r)) < 1e-9);
+    assert.ok(Math.abs(r.raw - singlesTotal(r)) < 1e-9);
   }
 });
 
 test('combination bonuses: wind and snow together score more than wind + snow apart', () => {
   const wind = { gustMph: 40, windMph: 30 };
   const snow = { precipRateIn: 0.08, precipTypes: ['snow'], snow12hIn: 10 };
-  const apart = computeImpact({ ...CALM, ...wind }).score + computeImpact({ ...CALM, ...snow }).score;
+  const apart = computeImpact({ ...CALM, ...wind }).raw + computeImpact({ ...CALM, ...snow }).raw;
   const together = computeImpact({ ...CALM, ...wind, ...snow });
   const bonus = combo(together, 'blowingSnow');
   assert.ok(bonus.points > 0);
-  assert.ok(Math.abs(together.score - (apart + bonus.points)) < 1e-9, 'together = apart + the bonus');
-  // bonus = weight × s_gust × (s_snowfall + s_new_snow)
-  const sGust = (40 - 15) / (58 - 15), sSnow = (0.08 * 6) / 0.30 + 10 / 6;
+  assert.ok(Math.abs(together.raw - (apart + bonus.points)) < 1e-9, 'together = apart + the bonus');
+  // bonus = weight × s_gust × the larger of s_snowfall and s_new_snow (adding both counted the same snow twice)
+  const sGust = (40 - 15) / (58 - 15), sSnow = Math.max((0.08 * 6) / 0.30, 10 / 6);
   assert.ok(Math.abs(bonus.points - 10 * sGust * sSnow) < 1e-9);
 });
 
@@ -396,7 +410,7 @@ test('a gauge total counts as snow only up to what the reported intensity can ho
   assert.ok(Math.abs((snow(0.9, 0.2).value - snow(0.5, 0.2).value) - 0.4) < 1e-12);
   // rain and freezing rain are measured as liquid: never capped
   assert.equal(precipParts({ tempF: 40, precipRateIn: 1.2, precipTypes: ['rain'], precipFrozenCapIn: 0.1 }).value, 1.2);
-  assert.equal(precipParts({ tempF: 31, precipRateIn: 0.3, precipTypes: ['freezingRain'], precipFrozenCapIn: 0.1 }).value, 0.3 * 25);
+  assert.ok(Math.abs(precipParts({ tempF: 31, precipRateIn: 0.3, precipTypes: ['freezingRain'], precipFrozenCapIn: 0.1 }).value - (0.012 * 25 + 0.288 * 6)) < 1e-12, 'not capped by the gauge rule');
   // a type guessed from the temperature is capped too
   assert.ok(Math.abs(precipParts({ tempF: 33, precipRateIn: 0.6, precipTypes: [], precipFrozenCapIn: 0.2 }).value - (0.2 * 6 + 0.4)) < 1e-12);
 });
@@ -406,4 +420,54 @@ test('the blowing-snow bonus only counts the water that could be snow', () => {
   const uncapped = computeImpact(c).factors.find((f) => f.key === 'blowingSnow').points;
   const capped = computeImpact({ ...c, precipFrozenCapIn: 0.1 }).factors.find((f) => f.key === 'blowingSnow').points;
   assert.ok(capped < uncapped);
+});
+
+/* ---------------- Weather at NWS alert criteria ---------------- */
+
+test('weather that meets an NWS warning criterion counts as that warning, issued or not', async () => {
+  const { weatherFloor } = await import('../js/scoring.js');
+  const at = (x) => computeImpact({ ...CALM, ...x });
+  const cases = [
+    [{ gustMph: 58, windMph: 40 }, 'High Wind Warning–level wind', 75],
+    [{ feelsLikeF: -25 }, 'Extreme Cold Warning–level wind chill', 75],
+    [{ feelsLikeF: 105 }, 'Extreme Heat Warning–level heat', 75],
+    [{ snow12hIn: 6 }, 'Winter Storm Warning–level snow', 75],
+    [{ ice12hIn: 0.25 }, 'Ice Storm Warning–level ice', 75],
+    [{ hailIn: 1 }, 'Severe Thunderstorm Warning–level storm', 75],
+    [{ thunderPct: 100, gustMph: 58 }, 'High Wind Warning–level wind', 75],
+    [{ precipRateIn: 0.05, precipTypes: ['snow'], visibilityMi: 0.25, gustMph: 35 }, 'Blizzard Warning–level snow and wind', 75],
+    [{ gustMph: 46 }, 'Wind Advisory–level wind', 40],
+    [{ feelsLikeF: -15 }, 'Cold Weather Advisory–level wind chill', 40],
+    [{ feelsLikeF: 100 }, 'Heat Advisory–level heat', 40],
+    [{ visibilityMi: 0.25 }, 'Dense Fog Advisory–level visibility', 40],
+    [{ snow12hIn: 3 }, 'Winter Weather Advisory–level snow or ice', 40],
+    [{ precipRateIn: 0.01, precipTypes: ['freezingRain'] }, 'Winter Weather Advisory–level snow or ice', 40],
+  ];
+  for (const [x, event, floor] of cases) {
+    const r = at(x);
+    assert.equal(weatherFloor({ ...CALM, ...x }).event, event, JSON.stringify(x));
+    assert.equal(r.floor.floor, floor, event);
+    assert.ok(Math.abs(r.score - Math.max(r.raw, floor + r.raw / 4)) < 1e-9, event);
+  }
+  // just below the criteria: nothing
+  assert.equal(at({ gustMph: 45, windMph: 30, feelsLikeF: -14, visibilityMi: 0.3, snow12hIn: 2.9 }).floor, null);
+});
+
+test('a warning-level hazard alone now lands in Severe, as an issued warning would', () => {
+  const highWind = computeImpact({ ...CALM, gustMph: 58, windMph: 40 });
+  assert.ok(highWind.raw < 20, `the weather points alone: ${highWind.raw}`);
+  assert.ok(highWind.score >= 75 && highWind.score < 100);
+  // an issued alert with a higher minimum still wins, and the weather adds the same quarter on top
+  const tornado = computeImpact({ ...CALM, gustMph: 58, windMph: 40, alerts: [{ event: 'Tornado Warning', severity: 'Extreme' }] });
+  assert.equal(tornado.floor.floor, 100);
+  assert.ok(Math.abs(tornado.score - (100 + tornado.raw / 4)) < 1e-9);
+});
+
+/* ---------------- Storm reports ---------------- */
+
+test('rain, snow and ice totals are listed but not scored: the accumulation factors measure them', () => {
+  const totals = stormReportsRow([{ kind: 'snow', magnitude: 14, distanceMi: 2 }, { kind: 'rain', magnitude: 5, distanceMi: 3 }, { kind: 'ice', magnitude: 0.5, distanceMi: 1 }]);
+  assert.equal(totals.points, 0);
+  const events = stormReportsRow([{ kind: 'tornado', ef: 1, distanceMi: 3 }, { kind: 'snow', magnitude: 14, distanceMi: 2 }]);
+  assert.ok(Math.abs(events.points - 20 * (1 - 3 / 15) * 5) < 1e-9, 'the tornado counts; the snow total does not');
 });

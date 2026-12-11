@@ -843,9 +843,18 @@ export async function loadPastAlerts({ lat, lon, startDay, endDay, getJSON }) {
   ]);
   if (events.status !== 'fulfilled') throw events.reason;
   const tags = sbws.status === 'fulfilled' ? warningTags(sbws.value.sbws) : new Map();
-  return (events.value.events || []).filter((e) => e.name && e.issue && e.expire)
+  // Since October 2007 these warnings cover a drawn polygon, not whole counties, but the
+  // by-point event list matches by county. Keep one only if its polygon covers this point
+  // (it is then in the storm-based list). If that list didn't load, keep them all.
+  const inPolygon = (e) => sbws.status !== 'fulfilled' || !STORM_BASED.has(e.phenomena) || e.significance !== 'W'
+    || String(e.issue) < STORM_BASED_SINCE || tags.has(vtecKey(e));
+  return (events.value.events || []).filter((e) => e.name && e.issue && e.expire && inPolygon(e))
     .map((e) => ({ event: e.name, onset: e.issue, ends: e.expire, source: 'IEM', ...(tags.get(vtecKey(e)) || {}) }));
 }
+
+/** Warnings issued as polygons (storm-based) since NWS switched on October 1, 2007. */
+const STORM_BASED = new Set(['TO', 'SV', 'FF', 'MA', 'EW', 'SQ', 'DS']);
+const STORM_BASED_SINCE = '2007-10-01';
 
 const vtecKey = (e) => `${e.wfo}|${e.phenomena}|${e.significance}|${e.eventid}|${String(e.issue).slice(0, 4)}`;
 

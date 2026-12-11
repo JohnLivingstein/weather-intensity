@@ -125,7 +125,20 @@ export function precipParts(c) {
   const cap = c.precipFrozenCapIn;
   const typed = frozen && cap != null && rate > cap ? cap : rate;
   const asRain = rate - typed;
-  return { rate, m, mult, typed, asRain, value: typed * mult + asRain };
+  // Freezing rain and sleet count at their multiplier up to their own severe rate (the
+  // point where a glaze or pellets make every untreated surface treacherous); beyond it,
+  // more water adds damage like heavy snow does (× 6) rather than another × 25 or × 12.
+  // Otherwise 0.25 in/hr of freezing rain alone would outscore an EF5 tornado.
+  const terms = [];
+  if (typed > 0) {
+    const icy = m && (m.type === 'freezingRain' || m.type === 'sleet');
+    const atFull = icy ? Math.min(typed, m.severeRate) : typed;
+    terms.push({ in: atFull, mult, as: 'type' });
+    if (icy && typed > m.severeRate) terms.push({ in: typed - m.severeRate, mult: PRECIP_TYPES.snow.multiplier, as: 'beyond' });
+  }
+  if (asRain > 0) terms.push({ in: asRain, mult: 1, as: 'rain' });
+  const value = terms.reduce((v, t) => v + t.in * t.mult, 0);
+  return { rate, m, mult, typed, asRain, terms, value };
 }
 
 /* ------------------------------------------------------------------ */
@@ -179,16 +192,19 @@ export const IMPACT_FACTORS = [
     measure(c) {
       const p = precipParts(c);
       if (!p) return null;
-      const { rate, m, mult, typed, asRain, value } = p;
+      const { rate, m, mult, asRain, terms, value } = p;
       const n = (x) => fmt(x, x < 0.01 ? 3 : 2);
+      const nt = (x) => fmt(x, x < 0.1 ? 3 : 2);
       const kind = m ? `${m.label.toLowerCase()}${m.inferred ? ' (type guessed from temperature)' : ''}` : '';
+      const term = (t) => (t.as === 'rain' ? `${nt(t.in)} as rain` : t.as === 'beyond' ? `${nt(t.in)} more × ${t.mult}` : `${nt(t.in)} as ${kind} × ${t.mult}`);
       return {
         value, onset: 0, reference: PRECIP_REFERENCE_IN_HR,
         display: !(rate > 0) ? 'None falling'
-          : asRain > 0 ? `${n(rate)} in/hr: ${n(typed)} as ${kind} × ${mult} + ${n(asRain)} as rain = ${n(value)}`
+          : terms.length > 1 ? `${n(rate)} in/hr: ${terms.map(term).join(' + ')} = ${n(value)}`
             : `${n(rate)} in/hr ${kind} × ${mult} = ${n(value)}`,
         scaleNote: 'onset 0 → severe 0.30 in/hr rain-equivalent',
         precipType: m ? m.type : null, multiplier: mult, precipIn: rate, asRainIn: asRain,
+        precipTerms: terms.length > 1 ? terms : undefined,
       };
     },
   },
@@ -316,7 +332,8 @@ export const COMBINATIONS = [
   {
     key: 'blowingSnow', label: 'Blowing snow (gusts × snow)', weight: 10, aName: 'gusts', bName: 'snow',
     why: 'wind lifts falling and fresh snow into whiteouts and drifts',
-    parts: (x) => [x.gust, x.snowRate == null && x.newSnow == null ? null : (x.snowRate ?? 0) + (x.newSnow ?? 0)],
+    // the larger of the falling-snow and new-snow scales: adding both counted the same snow twice
+    parts: (x) => [x.gust, x.snowRate == null && x.newSnow == null ? null : Math.max(x.snowRate ?? 0, x.newSnow ?? 0)],
   },
   {
     key: 'iceWind', label: 'Ice + wind (gusts × ice)', weight: 6, aName: 'gusts', bName: 'ice',
@@ -386,6 +403,9 @@ export const STORM_REPORTS = {
   },
 };
 
+/** Report kinds that add to the score: events, not accumulation totals (listed in the day panel only). */
+export const SCORED_REPORT_KINDS = new Set(['tornado', 'hail', 'windGust', 'windDamage', 'flashFlood', 'flood', 'other']);
+
 /** Report type text (NWS LSR) → kind, or null for reports that don't count here (marine, fog, funnel clouds…). */
 export function stormReportKind(typetext) {
   const t = String(typetext || '').toUpperCase();
@@ -414,6 +434,9 @@ export function stormReportsRow(reports) {
   for (const r of reports) {
     const k = kinds[r.kind];
     if (!k || r.distanceMi == null || r.distanceMi > radiusMi) continue;
+    // Rain, snow and ice totals are what the accumulation factors measure; counting their
+    // reports too gave a 14 in snow report 52 points against the snow factor's 4.7.
+    if (!SCORED_REPORT_KINDS.has(r.kind)) continue;
     const closeness = Math.max(0, 1 - r.distanceMi / radiusMi);
     const contrib = closeness * k.units(r);
     if (contrib > 0 && (!best.has(r.kind) || contrib > best.get(r.kind).contrib)) best.set(r.kind, { contrib, report: r, closeness });
@@ -513,6 +536,45 @@ export function alertActiveAt(alert, t, spanMs = 0) {
   return spanMs > 0 ? s < time + spanMs && e > time : time >= s && time < e;
 }
 
+/**
+ * NWS alert criteria the weather itself can meet. The single factors are
+ * scaled so that 100 means every factor severe at once, which leaves one
+ * hazard at its warning level (58 mph gusts, a −25 °F wind chill, a 105 °F
+ * heat index) at only 14–29 points. So weather that meets an NWS criterion
+ * counts as that alert, issued or not: the same minimum (warning level 75,
+ * advisory level 40) with a quarter of the weather on top. This covers
+ * history before alerts were archived, forecast days before any alert is
+ * issued, and warnings that were never sent. Criteria are those used by the
+ * Great Lakes NWS offices, matching the severe references (§2.3).
+ * Each: [test(conditions), event (reads as "raised by the <event>"), minimum].
+ */
+const snowingNow = (c) => (c.precipTypes || []).includes('snow')
+  || (c.precipRateIn > 0 && !(c.precipTypes || []).length && c.tempF != null && c.tempF <= 34);
+export const WEATHER_CRITERIA = [
+  [(c) => (c.gustMph ?? 0) >= 58 || (c.windMph ?? 0) >= 40, 'High Wind Warning–level wind', ALERT_FLOORS.warning],
+  [(c) => c.feelsLikeF != null && c.feelsLikeF <= -25, 'Extreme Cold Warning–level wind chill', ALERT_FLOORS.warning],
+  [(c) => c.feelsLikeF != null && c.feelsLikeF >= 105, 'Extreme Heat Warning–level heat', ALERT_FLOORS.warning],
+  [(c) => (c.snow12hIn ?? 0) >= 6, 'Winter Storm Warning–level snow', ALERT_FLOORS.warning],
+  [(c) => (c.ice12hIn ?? 0) >= 0.25, 'Ice Storm Warning–level ice', ALERT_FLOORS.warning],
+  [(c) => (c.hailIn ?? 0) >= 1 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 58), 'Severe Thunderstorm Warning–level storm', ALERT_FLOORS.warning],
+  [(c) => snowingNow(c) && c.visibilityMi != null && c.visibilityMi <= 0.25 && (c.gustMph ?? 0) >= 35, 'Blizzard Warning–level snow and wind', ALERT_FLOORS.warning],
+  [(c) => (c.gustMph ?? 0) >= 46 || (c.windMph ?? 0) >= 31, 'Wind Advisory–level wind', ALERT_FLOORS.advisory],
+  [(c) => c.feelsLikeF != null && c.feelsLikeF <= -15, 'Cold Weather Advisory–level wind chill', ALERT_FLOORS.advisory],
+  [(c) => c.feelsLikeF != null && c.feelsLikeF >= 100, 'Heat Advisory–level heat', ALERT_FLOORS.advisory],
+  [(c) => c.visibilityMi != null && c.visibilityMi <= 0.25, 'Dense Fog Advisory–level visibility', ALERT_FLOORS.advisory],
+  [(c) => (c.snow12hIn ?? 0) >= 3 || (c.precipRateIn > 0 && (c.precipTypes || []).some((t) => t === 'freezingRain' || t === 'sleet')),
+    'Winter Weather Advisory–level snow or ice', ALERT_FLOORS.advisory],
+];
+
+/** The highest alert minimum the weather itself meets: { floor, event, level }. */
+export function weatherFloor(c) {
+  let best = { floor: 0, event: null, level: 'none' };
+  for (const [test, event, floor] of WEATHER_CRITERIA) {
+    if (floor > best.floor && test(c)) best = { floor, event, level: floor >= ALERT_FLOORS.warning ? 'weatherWarning' : 'weatherAdvisory' };
+  }
+  return best;
+}
+
 /** Highest minimum among alerts in effect at time t (or during [t, t + spanMs)). */
 export function alertFloorAt(alerts, t, spanMs = 0) {
   let best = { floor: 0, alert: null, level: 'none' };
@@ -576,7 +638,7 @@ export function computeImpact(c, opts = {}) {
       key: f.key, label: f.label, weight: f.weight, unit: f.unit, missing: false,
       value: m.value, onset: m.onset, reference: m.reference, s, points: f.weight * s,
       display: m.display, scaleNote: m.scaleNote, precipType: m.precipType, multiplier: m.multiplier,
-      precipIn: m.precipIn, asRainIn: m.asRainIn, hailIn: m.hailIn,
+      precipIn: m.precipIn, asRainIn: m.asRainIn, precipTerms: m.precipTerms, hailIn: m.hailIn,
     };
   });
   // Combination bonuses on top of the single factors.
@@ -602,8 +664,11 @@ export function computeImpact(c, opts = {}) {
   if (reportsRow) factors.push(reportsRow);
 
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
-  const floor = alertFloorAt(c.alerts, opts.at ?? null, opts.span ?? 0);
-  // An alert sets a minimum, and the weather still adds a quarter of its points on
+  let floor = alertFloorAt(c.alerts, opts.at ?? null, opts.span ?? 0);
+  // Weather at an NWS alert criterion counts as that alert, issued or not (see WEATHER_CRITERIA).
+  const wf = weatherFloor(c);
+  if (wf.floor > floor.floor) floor = { floor: wf.floor, alert: { event: wf.event, fromWeather: true }, level: wf.level };
+  // An alert (or weather at an alert's criteria) sets a minimum, and the weather still adds a quarter of its points on
   // top of it, so two warned storms only match if their weather matches. When the
   // weather alone is higher, the weather wins.
   const lifted = floor.floor > 0 ? floor.floor + WEATHER_ON_TOP * raw : 0;

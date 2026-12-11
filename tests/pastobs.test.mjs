@@ -206,3 +206,22 @@ test('right now: a station reporting small hail is scored by temperature too', a
   const storm = obs(17, [['thunderstorms', null, 'TS'], ['rain', 'heavy', '+RA'], ['small_hail', 'heavy', 'GS']]);
   assert.deepEqual(storm.precipTypes, ['rain'], 'rain in the same report sets the type');
 });
+
+test('past storm-based warnings only count when their polygon covered the point', async () => {
+  const { loadPastAlerts } = await import('../js/data.js');
+  const ev = (phenomena, eventid, issue, name) => ({ wfo: 'DTX', phenomena, significance: 'W', eventid, issue, expire: issue, name });
+  const events = [
+    ev('TO', 7, '2021-07-24T20:26:00Z', 'Tornado Warning'),            // polygon missed this town
+    ev('TO', 9, '2021-07-24T21:00:00Z', 'Tornado Warning'),            // polygon covered it
+    ev('WS', 3, '2021-01-10T10:00:00Z', 'Winter Storm Warning'),       // zone-based: always counts
+    ev('TO', 2, '2004-06-13T21:00:00Z', 'Tornado Warning'),            // county-based era: counts
+  ];
+  const getJSON = async (url) => (url.includes('sbw_by_point')
+    ? { sbws: [{ wfo: 'DTX', phenomena: 'TO', significance: 'W', eventid: 9, issue: '2021-07-24T21:00Z' }] }
+    : { events });
+  const kept = await loadPastAlerts({ lat: 43.7, lon: -83.4, startDay: '2004-01-01', endDay: '2021-12-31', getJSON });
+  assert.deepEqual(kept.map((a) => a.onset), ['2021-07-24T21:00:00Z', '2021-01-10T10:00:00Z', '2004-06-13T21:00:00Z']);
+  // if the polygon list can't be loaded, nothing is dropped
+  const failing = async (url) => { if (url.includes('sbw_by_point')) throw new Error('down'); return { events }; };
+  assert.equal((await loadPastAlerts({ lat: 43.7, lon: -83.4, startDay: '2004-01-01', endDay: '2021-12-31', getJSON: failing })).length, 4);
+});

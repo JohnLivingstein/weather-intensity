@@ -19,7 +19,7 @@ test('car mode shows the score, its band, the next hours and their peak', () => 
   assert.equal(s.band.label, 'Severe');
   assert.equal(s.next.length, 6, 'six hours');
   assert.equal(s.peak.score, 92);
-  assert.deepEqual(s.mostly, ['Precipitation', 'Blowing snow (gusts × snow)']);
+  assert.deepEqual(s.mostly, ['Precipitation', 'Feels-like temperature']);
 });
 
 test('the warning shown is the one in effect with the highest minimum; alerts that do not count are skipped', () => {
@@ -45,10 +45,10 @@ test('what it says out loud', () => {
     alerts: [{ event: 'Severe Thunderstorm Warning', activeNow: true, ends: '2026-12-14T19:15:00Z' }],
   }), { now });
   assert.equal(carSentence(rising, timeText),
-    'Weather intensity 44, Rough. Severe Thunderstorm Warning until 19:15. Rising to 80, Severe, by 21:00.');
+    'Weather intensity 51, Rough. Severe Thunderstorm Warning until 19:15. Rising to 80, Severe, by 21:00.');
 
   const steady = carSummary(report('blizzard', { hourly: hours([88, 87, 85, 80, 79, 75]) }), { now });
-  assert.equal(carSentence(steady, timeText), 'Weather intensity 89, Severe. Mostly precipitation.');
+  assert.equal(carSentence(steady, timeText), 'Weather intensity 95, Severe. Mostly precipitation.');
 });
 
 test('it speaks up only when the band changes or a new warning takes effect', () => {
