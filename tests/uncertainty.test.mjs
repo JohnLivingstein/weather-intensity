@@ -93,3 +93,54 @@ test('the likely range leans toward the finer-grid model when models disagree', 
   assert.ok(weightedPercentile(values, byRes, 50) > weightedPercentile(values, equal, 50), 'median moves toward the fine model');
   assert.ok(weightedPercentile(values, byRes, 50) > 50);
 });
+
+test('past the end of the finer-grid forecasts, the remaining models count equally (the old way)', async () => {
+  const { coverageWeights } = await import('../js/report.js');
+  const ens = {
+    models: [
+      { key: 'gfs', n: 2, km: 25, weight: 1 }, { key: 'icon', n: 4, km: 13, weight: 25 / 13 }, { key: 'gem', n: 1, km: 25, weight: 1 },
+    ],
+    members: [{ model: 'gfs' }, { model: 'gfs' }, { model: 'icon' }, { model: 'icon' }, { model: 'icon' }, { model: 'icon' }, { model: 'gem' }],
+  };
+  const all = coverageWeights(ens, new Set(['gfs', 'icon', 'gem']));
+  assert.equal(all.byGrid, true);
+  assert.ok(Math.abs(all.share.get('icon') - (25 / 13) / (2 + 25 / 13)) < 1e-12, 'ICON counts by grid detail while it covers the day');
+  const late = coverageWeights(ens, new Set(['gfs', 'gem']));
+  assert.equal(late.byGrid, false);
+  assert.equal(late.share.get('gfs'), 0.5);
+  assert.equal(late.share.get('gem'), 0.5);
+  assert.deepEqual(late.weights, [0.5, 0.5, 0, 0, 0, 0, 1], 'ICON runs get 0; GFS\'s two runs together count the same as GEM\'s one');
+});
+
+test('a model whose forecast ends partway through a day is left out of that day', async () => {
+  const { buildReport } = await import('../js/report.js');
+  const { prepareEnsemble } = await import('../js/data.js');
+  const H = 3600e3;
+  const now = Date.parse('2026-12-11T12:30:00Z');
+  const times = []; for (let k = -48; k <= 200; k++) times.push(Date.parse('2026-12-11T00:00:00Z') + k * H);
+  const series = (v) => times.map(() => v);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(30), relative_humidity_2m: series(80), dew_point_2m: series(25), wind_speed_10m: series(10),
+    wind_gusts_10m: series(20), precipitation: series(0), snowfall: series(0), visibility: series(10),
+    cloud_cover: series(90), pressure_msl: series(1010), weather_code: series(3),
+  };
+  // Two 25 km models with every hour; a 13 km model that stops 30 hours from now.
+  const run = (until, gust) => ({ t: times.map((x) => (x <= until ? 30 : null)), rh: series(80), w: series(10), g: series(gust), p: series(0), s: series(0), c: series(90), pr: series(1010) });
+  const ens = prepareEnsemble({ fetchedAt: now, models: [
+    { key: 'gfs025', label: 'GFS', from: 'US', times, members: [run(Infinity, 20), run(Infinity, 30), run(Infinity, 25), run(Infinity, 22), run(Infinity, 28)] },
+    { key: 'gem_global', label: 'GEM', from: 'Canada', times, members: [run(Infinity, 24), run(Infinity, 26), run(Infinity, 21), run(Infinity, 27), run(Infinity, 23)] },
+    { key: 'icon_seamless', label: 'ICON', from: 'Germany', times, members: [run(now + 30 * H, 40), run(now + 30 * H, 45), run(now + 30 * H, 42), run(now + 30 * H, 44), run(now + 30 * H, 41)] },
+  ] });
+  const snap = { lat: 43.6, lon: -83.6, fetchedAt: now, timeZone: 'UTC', om, aq: null, grid: null, obs: null, obsList: [], alerts: [], ens, errors: {}, climo: null };
+  const r = buildReport(snap, now);
+  const d1 = r.days.find((d) => d.day === '2026-12-11');
+  const d2 = r.days.find((d) => d.day === '2026-12-12');
+  const d3 = r.days.find((d) => d.day === '2026-12-13');
+  assert.equal(d1.range.byGrid, true, 'ICON covers the rest of today');
+  assert.ok(d1.models.some((m) => m.label === 'ICON'));
+  assert.equal(d2.leftOut?.[0]?.label, 'ICON', 'ICON stops partway through tomorrow, so it is left out');
+  assert.equal(d2.range.byGrid, false);
+  assert.ok(d2.models.every((m) => Math.abs(m.share - 0.5) < 1e-12), 'GFS and GEM count equally');
+  assert.equal(d3.range.models, 2);
+});

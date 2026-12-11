@@ -7,7 +7,7 @@ import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveA
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
-  omSumBetween, pressureChange3h, precipTypeFromWmo, localParts,
+  omSumBetween, pressureChange3h, precipTypeFromWmo, localParts, REFERENCE_KM,
 } from './data.js';
 
 const HOUR = 3600e3;
@@ -340,19 +340,51 @@ function memberScores(snap, det, t) {
   });
 }
 
+/**
+ * How much each run counts, given which models cover the hour or day. Models
+ * that don't cover it get 0. While a finer-grid model (under 25 km) covers it,
+ * models count by grid detail; where none does (past the end of their
+ * forecasts), the models that remain count equally, the way ranges worked
+ * before version 21. Either way a model's runs share its weight.
+ * @returns {{ weights: number[], byGrid: boolean, share: Map<string, number> }}
+ */
+export function coverageWeights(ens, covered) {
+  const used = ens.models.filter((md) => covered.has(md.key));
+  const byGrid = used.some((md) => md.km < REFERENCE_KM);
+  const modelW = new Map(used.map((md) => [md.key, byGrid ? md.weight ?? 1 : 1]));
+  const total = [...modelW.values()].reduce((a, b) => a + b, 0);
+  const size = new Map(ens.models.map((md) => [md.key, md.n]));
+  return {
+    weights: ens.members.map((m) => (modelW.has(m.model) ? modelW.get(m.model) / size.get(m.model) : 0)),
+    byGrid,
+    share: new Map([...modelW].map(([k, w]) => [k, w / total])),
+  };
+}
+
+/** Models with a run for every one of these hours (scores: per hour, one score per member, NaN where it has none). */
+export function modelsCovering(ens, scoresByHour) {
+  const covered = new Set();
+  for (const md of ens.models) {
+    const idx = ens.members.map((m, j) => (m.model === md.key ? j : -1)).filter((j) => j >= 0);
+    if (scoresByHour.length && scoresByHour.every((ms) => ms && idx.some((j) => Number.isFinite(ms[j])))) covered.add(md.key);
+  }
+  return covered;
+}
+
 /** Which factor the members disagree about most at hour t (largest 10th→90th percentile spread in points). */
-function mostUncertainFactor(snap, det, t) {
+function mostUncertainFactor(snap, det, t, weights) {
   if (!snap.ens) return null;
   const byKey = new Map();
-  for (const m of snap.ens.members) {
+  snap.ens.members.forEach((m, j) => {
+    if (!(weights[j] > 0)) return;
     const c = memberConditions(snap, det, m, t);
-    if (!c) continue;
+    if (!c) return;
     for (const f of computeImpact(c, { at: t, span: HOUR }).factors) {
       if (!byKey.has(f.key)) byKey.set(f.key, { label: f.label, pts: [], w: [] });
       byKey.get(f.key).pts.push(f.points);
-      byKey.get(f.key).w.push(m.weight);
+      byKey.get(f.key).w.push(weights[j]);
     }
-  }
+  });
   let best = null;
   for (const [key, { label, pts, w }] of byKey) {
     const lo = weightedPercentile(pts, w, 10), hi = weightedPercentile(pts, w, 90);
@@ -546,7 +578,7 @@ export function buildReport(snap, now = Date.now()) {
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     const ms = memberScores(snap, fc.conditions, t);
     membersByHour.push(ms);
-    const range = ms ? likelyRange(r.score, ms, snap.ens.members.map((m) => m.weight)) : null;
+    const range = ms ? likelyRange(r.score, ms, coverageWeights(snap.ens, modelsCovering(snap.ens, [ms])).weights) : null;
     const top = r.factors.filter((f) => f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
       .map((f) => ({ key: f.key, label: f.label, points: f.points }));
     const lp2 = localParts(t, tz);
@@ -567,26 +599,32 @@ export function buildReport(snap, now = Date.now()) {
   // Full breakdown of each day's peak hour, so the app can explain the day's score.
   const days = [...dayPeak.entries()].map(([day, { t, r, fc, hours }]) => {
     // Uncertainty of the day's peak: each member's own worst hour that day.
-    let range = null, driver = null, models = null;
+    let range = null, driver = null, models = null, byGrid = null, leftOut = null;
     if (snap.ens) {
-      const peaks = snap.ens.members.map((_, j) => Math.max(...hours.map((h) => membersByHour[h]?.[j]).filter(Number.isFinite)));
-      const weights = snap.ens.members.map((m) => m.weight);
-      range = likelyRange(r.score, peaks.map((v) => (Number.isFinite(v) ? v : NaN)), weights);
-      driver = mostUncertainFactor(snap, fc.conditions, t);
+      // Only models whose forecast reaches every hour of the day count: a model that
+      // runs out partway through would offer a worst hour from part of the day.
+      const covered = modelsCovering(snap.ens, hours.map((h) => membersByHour[h]));
+      const cw = coverageWeights(snap.ens, covered);
+      byGrid = cw.byGrid;
+      const peaks = snap.ens.members.map((m, j) => (covered.has(m.model)
+        ? Math.max(...hours.map((h) => membersByHour[h]?.[j]).filter(Number.isFinite))
+        : NaN));
+      range = likelyRange(r.score, peaks.map((v) => (Number.isFinite(v) ? v : NaN)), cw.weights);
+      if (range) range.models = covered.size;
+      driver = mostUncertainFactor(snap, fc.conditions, t, cw.weights);
       // What each model says: the median of its own members' worst hour that day.
-      models = snap.ens.models.map((md) => {
+      models = snap.ens.models.filter((md) => covered.has(md.key)).map((md) => {
         const own = peaks.filter((v, j) => snap.ens.members[j].model === md.key && Number.isFinite(v));
-        return own.length ? { key: md.key, label: md.label, from: md.from, km: md.km, weight: md.weight, median: weightedPercentile(own, null, 50), n: own.length } : null;
+        return own.length ? { key: md.key, label: md.label, from: md.from, km: md.km, weight: md.weight, share: cw.share.get(md.key), median: weightedPercentile(own, null, 50), n: own.length } : null;
       }).filter(Boolean).sort((a, b) => b.median - a.median);
-      // Each model's share of the range that day (finer grids count more; only models with runs that day).
-      const wSum = models.reduce((t, md) => t + (md.weight ?? 1), 0);
-      for (const md of models) md.share = (md.weight ?? 1) / wSum;
+      leftOut = snap.ens.models.filter((md) => !covered.has(md.key)).map((md) => ({ key: md.key, label: md.label, km: md.km }));
     }
     return {
       day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { floor: r.floor.floor, level: r.floor.level, event: r.floor.alert.event, lifted: r.floor.lifted } : null,
       factors: r.factors.map((f) => slimFactor(f, fc.src, (key) => forecastGapReason(snap, key))),
-      ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n, models: snap.ens.models.length } } : {}),
+      ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n, models: range.models, byGrid } } : {}),
+      ...(leftOut?.length ? { leftOut } : {}),
       ...(driver ? { driver } : {}),
       ...(models && models.length ? { models } : {}),
     };
