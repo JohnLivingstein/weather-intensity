@@ -222,6 +222,25 @@ const INTENSITY_RATE = {
   snow: { light: 0.02, moderate: 0.05, heavy: 0.1 },
 };
 
+const INTENSITY_ORDER = { light: 1, moderate: 2, heavy: 3 };
+
+/**
+ * The strongest intensity of precipitation falling in METAR present-weather
+ * codes ('light' | 'moderate' | 'heavy'), or null when nothing is falling
+ * (vicinity, blowing and drifting don't count).
+ */
+export function precipIntensity(codes) {
+  let best = null;
+  for (let tok of String(codes || '').trim().split(/\s+/)) {
+    if (!tok) continue;
+    const intensity = tok[0] === '+' ? 'heavy' : tok[0] === '-' ? 'light' : 'moderate';
+    tok = tok.replace(/^[+-]/, '');
+    if (tok.startsWith('VC') || /^(BL|DR)/.test(tok) || !/(RA|DZ|SN|SG|IC|PL|GS|GR|UP)/.test(tok)) continue;
+    if (!best || INTENSITY_ORDER[intensity] > INTENSITY_ORDER[best]) best = intensity;
+  }
+  return best;
+}
+
 /** "2.00", "Up to 1.75", "0.88" → inches; null when absent or unreadable. */
 export function parseHailSize(v) {
   const m = String(v ?? '').match(/(\d*\.?\d+)/);
@@ -245,6 +264,7 @@ function parseObservation(f) {
   let thunder = false;
   const cands = [];
   let hail = null; // 'hail' | 'small' when the station reports it
+  let intensityMax = null; // strongest precipitation intensity reported (caps how much water counts as snow)
   for (const w of p.presentWeather || []) {
     const word = String(w.weather || '');
     const rawWx = String(w.rawString || '');
@@ -256,6 +276,7 @@ function parseObservation(f) {
     const type = precipTypeFromWord(word, w.modifier);
     if (!type) continue;
     const intensity = w.intensity === 'light' || w.intensity === 'heavy' ? w.intensity : 'moderate';
+    if (!intensityMax || INTENSITY_ORDER[intensity] > INTENSITY_ORDER[intensityMax]) intensityMax = intensity;
     const table = word.includes('drizzle') ? INTENSITY_RATE.drizzle : type === 'snow' || type === 'sleet' ? INTENSITY_RATE.snow : INTENSITY_RATE.rain;
     cands.push({ type, rate: table[intensity] });
   }
@@ -280,6 +301,7 @@ function parseObservation(f) {
     precipLastHourIn: q(p.precipitationLastHour, 'in'),
     precipTypes: types,
     impliedRateIn: impliedRate,
+    precipIntensity: intensityMax,
     thunder,
     hail,
     hailSizeIn: hailSizeFromMetar(p.rawMessage),
@@ -763,11 +785,16 @@ export function parsePastObs(csv) {
     const vals = (k) => reports.map((r) => r[k]).filter((v) => v != null);
     const wx = parseMetarWeather(reports.map((r) => r.wx).join(' '));
     const gusts = vals('gustMph'), vis = vals('visibilityMi'), pcp = vals('precipIn'), sky = vals('sky').filter((v) => v >= 0);
+    // The report that carries the hour's gauge total (its largest), and what it said was falling then.
+    const gaugeRep = reports.filter((r) => r.precipIn > 0).reduce((a, b) => (!a || b.precipIn >= a.precipIn ? b : a), null);
+    const gaugeIntensity = gaugeRep ? precipIntensity(gaugeRep.wx) : null;
     out.set(hourStart, {
       tempF: last('tempF'), dewPointF: last('dewPointF'), rh: last('rh'), windMph: last('windMph'),
       gustMph: gusts.length ? Math.max(...gusts) : null, visibilityMi: vis.length ? Math.min(...vis) : null,
       precipIn: pcp.length ? Math.max(...pcp) : null, pressureMb: last('pressureMb'),
       skyPct: sky.length ? Math.max(...sky) : null, ...wx,
+      intensity: precipIntensity(reports.map((r) => r.wx).join(' ')),
+      ...(gaugeIntensity ? { gaugeTypes: parseMetarWeather(gaugeRep.wx).types, gaugeIntensity } : {}),
     });
   }
   return out;

@@ -92,3 +92,76 @@ test('past warnings carry their hail size and tornado tags into rebuilt days', a
   assert.equal(hail.points, 50, '2 in hail from the past warning: 10 × 5');
   assert.match(hail.source, /Severe Thunderstorm Warning \(expects hail up to 2 in\)/);
 });
+
+test('a station gauge total is scored as what was reported with it; snow only up to what its intensity can hold', async () => {
+  const { precipIntensity } = await import('../js/data.js');
+  const { computeImpact } = await import('../js/scoring.js');
+  assert.equal(precipIntensity('+SN FG'), 'heavy');
+  assert.equal(precipIntensity('-SN BR'), 'light');
+  assert.equal(precipIntensity('UP BR'), 'moderate');
+  assert.equal(precipIntensity('VCTS BLSN'), null);
+
+  // Caro (KCFS), March 11, 2026: heavy snow early in the hour, then 1.32 in in the gauge
+  // reported with "UP" (unknown precipitation) at 37 °F; the hour before, 0.46 in with light snow.
+  const csv = [
+    'station,valid,tmpf,dwpf,relh,sknt,gust,vsby,wxcodes,alti,mslp,p01i,skyc1,skyc2,skyc3',
+    'CFS,2026-03-11 03:15,33.80,null,100,18,23,2.00,-SN BR,29.93,null,0.00,OVC,null,null',
+    'CFS,2026-03-11 03:55,33.80,null,100,19,24,2.00,-SN BR,29.87,null,0.46,SCT,BKN,OVC',
+    'CFS,2026-03-11 04:15,33.80,null,100,9,null,0.25,+SN FG,29.82,null,0.00,BKN,BKN,OVC',
+    'CFS,2026-03-11 04:35,37.40,null,100,13,null,1.00,-SN BR,29.76,null,0.00,OVC,null,null',
+    'CFS,2026-03-11 04:55,37.40,null,100,18,null,5.00,UP BR,29.84,null,1.32,BKN,BKN,OVC',
+  ].join('\n');
+  const hours = parsePastObs(csv);
+  const h3 = hours.get(Date.parse('2026-03-11T03:00:00Z'));
+  const h4 = hours.get(Date.parse('2026-03-11T04:00:00Z'));
+  assert.deepEqual(h4.types, ['snow'], 'the hour as a whole had snow');
+  assert.deepEqual(h4.gaugeTypes, [], 'but the gauge total came with unknown precipitation');
+  assert.equal(h3.gaugeIntensity, 'light');
+
+  const t = Date.parse('2026-03-11T04:00:00Z');
+  const times = []; for (let k = -30; k <= 30; k++) times.push(t + k * 3600e3);
+  const series = (v) => times.map(() => v);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(34), relative_humidity_2m: series(95), dew_point_2m: series(33), wind_speed_10m: series(10),
+    wind_gusts_10m: series(20), precipitation: series(0), snowfall: series(0), visibility: series(10),
+    cloud_cover: series(100), pressure_msl: series(1000), weather_code: series(3),
+  };
+  const snap = { om, aq: null, grid: null, pastObs: hours, pastObsStation: 'KCFS', fetchedAt: t, pastAlerts: [] };
+  const dayStart = Date.parse('2026-03-11T00:00:00Z');
+  const [day] = scoreDays(snap, 'UTC', dayStart, dayStart + 24 * 3600e3).filter((d) => d.day === '2026-03-11');
+  const at = (hr) => day.hourly.find((x) => x.t === Date.parse(`2026-03-11T0${hr}:00:00Z`));
+  // 04 UTC: 1.32 in at 37 °F with unknown type → rain: 18 × 1.32 / 0.30 = 79.2 precipitation points (not 475 as snow)
+  assert.ok(at(4).s < 120, `hour scored ${at(4).s}`);
+  const p4 = day.peak.factors.find((f) => f.key === 'precip');
+  assert.equal(day.peak.t, t);
+  assert.ok(Math.abs(p4.points - 79.2) < 1e-9, `${p4.points}`);
+  // 03 UTC: 0.46 in with light snow → 0.10 as snow × 6 + 0.36 as rain = 0.96 → 57.6 points (not 165.6)
+  const c3 = { tempF: 33.8, precipRateIn: 0.46, precipTypes: ['snow'], precipFrozenCapIn: 0.10 };
+  const p3 = computeImpact(c3).factors.find((f) => f.key === 'precip');
+  assert.ok(Math.abs(p3.points - 57.6) < 1e-9);
+  assert.equal(p3.display, '0.46 in/hr: 0.10 as snow × 6 + 0.36 as rain = 0.96');
+});
+
+test('right now: the station\'s last-hour gauge total is capped by the intensity it reports', async () => {
+  const { currentConditions } = await import('../js/report.js');
+  const { computeImpact } = await import('../js/scoring.js');
+  const now = Date.parse('2026-03-11T05:10:00Z');
+  const times = []; for (let k = -30; k <= 30; k++) times.push(Math.floor(now / 3600e3) * 3600e3 + k * 3600e3);
+  const series = (v) => times.map(() => v);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(33), relative_humidity_2m: series(95), dew_point_2m: series(32), wind_speed_10m: series(10),
+    wind_gusts_10m: series(20), precipitation: series(0.05), snowfall: series(0.3), visibility: series(5),
+    cloud_cover: series(100), pressure_msl: series(1000), weather_code: series(73),
+  };
+  const obs = {
+    time: now - 10 * 60e3, tempF: 33, dewPointF: 32, rh: 96, windMph: 12, gustMph: 20, visibilityMi: 2,
+    precipLastHourIn: 0.5, precipTypes: ['snow'], impliedRateIn: 0.02, precipIntensity: 'light', thunder: false, hail: null, text: 'Light Snow',
+  };
+  const snap = { om, aq: null, grid: null, alerts: [], obs, obsList: [obs], station: { id: 'KXYZ' }, fetchedAt: now };
+  const cur = currentConditions(snap, now);
+  assert.equal(cur.conditions.precipFrozenCapIn, 0.10);
+  const p = computeImpact(cur.conditions).factors.find((f) => f.key === 'precip');
+  assert.ok(Math.abs(p.value - (0.10 * 6 + 0.40)) < 1e-9, '0.10 as light snow × 6 + 0.40 as rain');
+});

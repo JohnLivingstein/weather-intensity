@@ -121,6 +121,17 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 | Freezing rain / freezing drizzle | 0.012 in/hr | **25** | Any steady glaze makes untreated roads and walks treacherous; at this rate trees and wires start to ice up within hours |
 
 - **Mixed precipitation** is scored at the most dangerous type present.
+- **A station's gauge total only counts as snow or sleet up to what the reported snow can hold.** A rain gauge measures water, not type, so its hourly total is scored as the precipitation the station reported *with* that total. Snow or sleet then counts only up to the most water that intensity can hold in an hour, and any more is scored as rain:
+
+  | Reported intensity | Most water as snow or sleet | Why |
+  |---|---:|---|
+  | Light | 0.10 in/hr | Light snow rarely passes ½ in an hour; at a wet 5:1 ratio that's 0.10 in of water |
+  | Moderate | 0.20 in/hr | About 1 in of snow an hour |
+  | Heavy | 0.40 in/hr | 2–3 in of snow an hour, about the most that falls outside rare thundersnow |
+
+  Each report in the hour still counts at its own typical rate (§5), and the more severe of the two readings is used. This only applies to station gauge totals; forecasts and weather models keep their own snow amounts, and rain and freezing rain are never capped.
+
+  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 101 (Extreme). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
 - **Unknown type**: if nothing says what is falling, the app guesses snow at 34 °F or colder and rain above.
 - **Hail**: the water in a hailstorm is scored here as rain. The stones themselves are scored by the separate Hail factor (§2.4.1).
 

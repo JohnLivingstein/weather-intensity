@@ -382,3 +382,28 @@ test('storm report types: marine, funnel clouds and fog are left out', () => {
   assert.equal(stormReportKind('FUNNEL CLOUD'), null);
   assert.equal(stormReportKind('FOG'), null);
 });
+
+/* ---------------- Station gauge totals and snow ---------------- */
+
+test('a gauge total counts as snow only up to what the reported intensity can hold; the rest is rain', async () => {
+  const { precipParts, FROZEN_CAP_IN_HR } = await import('../js/scoring.js');
+  assert.deepEqual(FROZEN_CAP_IN_HR, { light: 0.10, moderate: 0.20, heavy: 0.40 });
+  const snow = (rate, cap) => precipParts({ tempF: 30, precipRateIn: rate, precipTypes: ['snow'], precipFrozenCapIn: cap });
+  assert.equal(snow(0.08, 0.10).value, 0.08 * 6, 'under the cap: all snow');
+  assert.ok(Math.abs(snow(0.50, 0.10).value - (0.10 * 6 + 0.40)) < 1e-12, 'over: 0.10 as snow, 0.40 as rain');
+  assert.equal(snow(0.50, undefined).value, 0.50 * 6, 'forecasts and models are not capped');
+  // still a straight line above the cap: each extra inch adds 1 (rain), never 6
+  assert.ok(Math.abs((snow(0.9, 0.2).value - snow(0.5, 0.2).value) - 0.4) < 1e-12);
+  // rain and freezing rain are measured as liquid: never capped
+  assert.equal(precipParts({ tempF: 40, precipRateIn: 1.2, precipTypes: ['rain'], precipFrozenCapIn: 0.1 }).value, 1.2);
+  assert.equal(precipParts({ tempF: 31, precipRateIn: 0.3, precipTypes: ['freezingRain'], precipFrozenCapIn: 0.1 }).value, 0.3 * 25);
+  // a type guessed from the temperature is capped too
+  assert.ok(Math.abs(precipParts({ tempF: 33, precipRateIn: 0.6, precipTypes: [], precipFrozenCapIn: 0.2 }).value - (0.2 * 6 + 0.4)) < 1e-12);
+});
+
+test('the blowing-snow bonus only counts the water that could be snow', () => {
+  const c = { ...SCENARIOS.blizzard.conditions, precipRateIn: 0.5, precipTypes: ['snow'] };
+  const uncapped = computeImpact(c).factors.find((f) => f.key === 'blowingSnow').points;
+  const capped = computeImpact({ ...c, precipFrozenCapIn: 0.1 }).factors.find((f) => f.key === 'blowingSnow').points;
+  assert.ok(capped < uncapped);
+});

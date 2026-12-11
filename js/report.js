@@ -3,7 +3,10 @@
 // then the NWS forecast grid, then the Open-Meteo model), runs the scoring
 // engine for now and for each of the next 24 hours, and explains gaps.
 
-import { computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL } from './scoring.js';
+import {
+  computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL,
+  FROZEN_CAP_IN_HR, precipParts,
+} from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
@@ -234,13 +237,16 @@ export function currentConditions(snap, now) {
       src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
     }
     // Precipitation: a report of precipitation falling now beats the forecast's average rate.
+    let gauge = false;
     if (obs.precipLastHourIn != null && obs.precipLastHourIn > (c.precipRateIn ?? 0)) {
-      c.precipRateIn = obs.precipLastHourIn; src.precipRateIn = `${label}, last-hour gauge`;
+      c.precipRateIn = obs.precipLastHourIn; src.precipRateIn = `${label}, last-hour gauge`; gauge = true;
     }
     if (obs.impliedRateIn > (c.precipRateIn ?? 0)) {
-      c.precipRateIn = obs.impliedRateIn; src.precipRateIn = `${label} reports "${obs.text || 'precipitation'}"`;
+      c.precipRateIn = obs.impliedRateIn; src.precipRateIn = `${label} reports "${obs.text || 'precipitation'}"`; gauge = false;
     }
     if (obs.precipTypes.length) { c.precipTypes = obs.precipTypes; src.precipTypes = label; }
+    // A gauge total only counts as snow or sleet up to what the reported intensity can hold.
+    if (gauge) c.precipFrozenCapIn = FROZEN_CAP_IN_HR[obs.precipIntensity || 'moderate'];
     if (obs.thunder) { c.thunderPct = 100; c.thunderNow = true; src.thunderPct = `${label} reports thunder`; }
     takeHail(c, src, stationHail(obs.hail, obs.hailSizeIn, label) ?? (c.hailIn == null ? { size: 0, src: `${label} (no hail reported)` } : null));
     const pc = pressureChange3h(snap.obsList.filter((o) => now - o.time <= 4 * HOUR));
@@ -416,6 +422,7 @@ function slimFactor(f, src, reason) {
     points: f.points, s: f.s, display: f.display, scaleNote: f.scaleNote,
     // the numbers "Show the math" needs
     value: f.value, onset: f.onset, reference: f.reference, multiplier: f.multiplier, precipType: f.precipType,
+    precipIn: f.precipIn, asRainIn: f.asRainIn,
     hailIn: f.hailIn, a: f.a, b: f.b, reports: f.reports,
     source: f.missing ? undefined : sourceFor(f, src) || undefined,
     reason: f.missing ? (f.combo ? f.reason : reason(f.key)) : undefined,
@@ -455,13 +462,31 @@ function applyPastObs(fc, ob, prevOb, label) {
     src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
   }
   if (ob.precipIn != null) {
-    c.precipRateIn = Math.max(ob.precipIn, ob.impliedRateIn || 0);
-    src.precipRateIn = `${label}, rain gauge${ob.impliedRateIn > ob.precipIn ? ' and reported intensity' : ''}`;
-  } else if (ob.impliedRateIn > (c.precipRateIn ?? 0)) {
-    c.precipRateIn = ob.impliedRateIn;
-    src.precipRateIn = `${label}, reported intensity`;
+    // Two readings of the hour: the gauge total, scored as what the station
+    // reported falling with it (snow or sleet only up to what that intensity can
+    // hold, the rest as rain), and each report's typical rate for its type. The
+    // more severe one counts, so a gauge total is never scored with the
+    // multiplier of something reported at another moment in the hour.
+    const gauge = {
+      tempF: c.tempF, precipRateIn: ob.precipIn,
+      precipTypes: ob.gaugeIntensity ? ob.gaugeTypes : ob.types || [],
+      precipFrozenCapIn: FROZEN_CAP_IN_HR[ob.gaugeIntensity || ob.intensity || 'moderate'],
+    };
+    const reported = { tempF: c.tempF, precipRateIn: ob.impliedRateIn || 0, precipTypes: ob.types || [] };
+    const useGauge = precipParts(gauge).value >= precipParts(reported).value;
+    const pick = useGauge ? gauge : reported;
+    c.precipRateIn = pick.precipRateIn;
+    c.precipTypes = pick.precipTypes;
+    c.precipFrozenCapIn = useGauge ? gauge.precipFrozenCapIn : undefined;
+    src.precipRateIn = `${label}, ${useGauge ? 'rain gauge' : 'reported intensity'}`;
+    if (pick.precipTypes.length) src.precipTypes = label;
+  } else {
+    if (ob.impliedRateIn > (c.precipRateIn ?? 0)) {
+      c.precipRateIn = ob.impliedRateIn;
+      src.precipRateIn = `${label}, reported intensity`;
+    }
+    if (ob.types?.length) { c.precipTypes = ob.types; src.precipTypes = label; }
   }
-  if (ob.types?.length) { c.precipTypes = ob.types; src.precipTypes = label; }
   if (ob.thunder) { c.thunderPct = 100; src.thunderPct = `${label} reported thunder`; }
   if (ob.pressureMb != null && prevOb?.pressureMb != null) {
     c.pressureChange3hMb = ob.pressureMb - prevOb.pressureMb;

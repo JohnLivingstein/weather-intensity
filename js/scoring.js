@@ -95,6 +95,39 @@ export function inferPrecipType(tempF) {
   return tempF <= 34 ? 'snow' : 'rain';
 }
 
+/**
+ * The most water an hour of snow or sleet can plausibly hold, by the
+ * intensity a station reported (inches of liquid per hour). Light snow rarely
+ * passes ½ in of snow an hour, moderate about 1 in, heavy 2–3 in; at a wet 5:1
+ * snow-to-water ratio that is 0.10, 0.20 and 0.40 in of water. A station gauge
+ * total above this (a burst of rain or graupel, a gauge flushing out) is not
+ * believable as snow, so the rest is scored as rain.
+ */
+export const FROZEN_CAP_IN_HR = { light: 0.10, moderate: 0.20, heavy: 0.40 };
+
+/**
+ * How an hour's precipitation is scored: the part counted at its type's
+ * multiplier (`typed`) and the part counted as rain (`asRain`). Everything is
+ * `typed` unless c.precipFrozenCapIn is set (a station gauge total) and snow or
+ * sleet would hold more water than that. value = typed × multiplier + asRain.
+ * Returns null when there is no precipitation reading.
+ */
+export function precipParts(c) {
+  if (c.precipRateIn == null) return null;
+  const rate = Math.max(0, c.precipRateIn);
+  let m = precipMultiplier(c.precipTypes);
+  if (!m && rate > 0) {
+    const t = inferPrecipType(c.tempF);
+    m = { type: t, ...PRECIP_TYPES[t], inferred: true };
+  }
+  const mult = m ? m.multiplier : 1;
+  const frozen = m && (m.type === 'snow' || m.type === 'sleet');
+  const cap = c.precipFrozenCapIn;
+  const typed = frozen && cap != null && rate > cap ? cap : rate;
+  const asRain = rate - typed;
+  return { rate, m, mult, typed, asRain, value: typed * mult + asRain };
+}
+
 /* ------------------------------------------------------------------ */
 /* Impact Score                                                        */
 /* ------------------------------------------------------------------ */
@@ -144,22 +177,18 @@ export const IMPACT_FACTORS = [
     key: 'precip', label: 'Precipitation', weight: 18, unit: 'in/hr rain-equiv.',
     inputs: ['precipRateIn'],
     measure(c) {
-      if (c.precipRateIn == null) return null;
-      const rate = Math.max(0, c.precipRateIn);
-      let m = precipMultiplier(c.precipTypes);
-      if (!m && rate > 0) {
-        const t = inferPrecipType(c.tempF);
-        m = { type: t, ...PRECIP_TYPES[t], inferred: true };
-      }
-      const mult = m ? m.multiplier : 1;
-      const value = rate * mult;
+      const p = precipParts(c);
+      if (!p) return null;
+      const { rate, m, mult, typed, asRain, value } = p;
+      const n = (x) => fmt(x, x < 0.01 ? 3 : 2);
+      const kind = m ? `${m.label.toLowerCase()}${m.inferred ? ' (type guessed from temperature)' : ''}` : '';
       return {
         value, onset: 0, reference: PRECIP_REFERENCE_IN_HR,
-        display: rate > 0
-          ? `${fmt(rate, rate < 0.01 ? 3 : 2)} in/hr ${m.label.toLowerCase()}${m.inferred ? ' (type guessed from temperature)' : ''} × ${mult} = ${fmt(value, value < 0.01 ? 3 : 2)}`
-          : 'None falling',
+        display: !(rate > 0) ? 'None falling'
+          : asRain > 0 ? `${n(rate)} in/hr: ${n(typed)} as ${kind} × ${mult} + ${n(asRain)} as rain = ${n(value)}`
+            : `${n(rate)} in/hr ${kind} × ${mult} = ${n(value)}`,
         scaleNote: 'onset 0 → severe 0.30 in/hr rain-equivalent',
-        precipType: m ? m.type : null, multiplier: mult,
+        precipType: m ? m.type : null, multiplier: mult, precipIn: rate, asRainIn: asRain,
       };
     },
   },
@@ -318,10 +347,14 @@ function comboInputs(c, byKey) {
   const fallback = rate > 0 && !types.length ? inferPrecipType(c.tempF) : null;
   const snowing = types.includes('snow') || fallback === 'snow';
   const raining = types.includes('rain') || fallback === 'rain';
+  // Water beyond what the reported snow can hold counts as rain here too (precipParts).
+  const p = precipParts(c);
+  const snowWater = p && p.m?.type === 'snow' ? p.typed : rate;
+  const rainWater = raining ? rate : p ? p.asRain : 0;
   return {
     gust: s('gust'), ice: s('ice'), thunder: s('thunder'), newSnow: s('snow'),
-    snowRate: rate == null ? null : snowing ? (rate * PRECIP_TYPES.snow.multiplier) / PRECIP_REFERENCE_IN_HR : 0,
-    rainRate: rate == null ? null : raining ? rate / PRECIP_REFERENCE_IN_HR : 0,
+    snowRate: rate == null ? null : snowing ? (snowWater * PRECIP_TYPES.snow.multiplier) / PRECIP_REFERENCE_IN_HR : 0,
+    rainRate: rate == null ? null : (rainWater || 0) / PRECIP_REFERENCE_IN_HR,
   };
 }
 
@@ -527,7 +560,7 @@ export function bandFor(score) {
 
 /**
  * @param {object} c conditions: feelsLikeF, tempF, windMph, gustMph, precipRateIn,
- *   precipTypes[], visibilityMi, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, dewPointF,
+ *   precipTypes[], precipFrozenCapIn (station gauge totals only, see precipParts), visibilityMi, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, dewPointF,
  *   uvIndex, skyPct, pressureChange3hMb, alerts[]
  * @param {object} [opts] { at: Date|number — time used to decide which alerts are in effect;
  *   span: ms — count alerts in effect at any time during [at, at + span) (hourly scores use one hour) }
@@ -543,7 +576,7 @@ export function computeImpact(c, opts = {}) {
       key: f.key, label: f.label, weight: f.weight, unit: f.unit, missing: false,
       value: m.value, onset: m.onset, reference: m.reference, s, points: f.weight * s,
       display: m.display, scaleNote: m.scaleNote, precipType: m.precipType, multiplier: m.multiplier,
-      hailIn: m.hailIn,
+      precipIn: m.precipIn, asRainIn: m.asRainIn, hailIn: m.hailIn,
     };
   });
   // Combination bonuses on top of the single factors.

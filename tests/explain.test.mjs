@@ -144,3 +144,10 @@ test('a day saved before the step-by-step view still explains itself without fak
   assert.equal(x.steps.length, 0);
   assert.match(x.verdict, /only its points were kept/);
 });
+
+test('a capped gauge hour explains its snow and rain split', () => {
+  const f = computeImpact({ ...SCENARIOS.blizzard.conditions, tempF: 33.8, precipRateIn: 0.46, precipTypes: ['snow'], precipFrozenCapIn: 0.1 })
+    .factors.find((x) => x.key === 'precip');
+  assert.equal(step(explainImpactFactor(f), 'Now').text,
+    "0.46 in/hr in the station's gauge. The snow it reported can hold at most 0.1 in/hr of water, so 0.1 × 6 (snow multiplier) + 0.36 as rain × 1 = 0.96 in/hr rain-equivalent");
+});
