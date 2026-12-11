@@ -987,7 +987,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 9; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals
+const HISTORY_REV = 10; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1171,7 +1171,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v10:${lat.toFixed(1)},${lon.toFixed(1)}`; // v10: alert-level weather, polygons, ice, blowing snow, totals
+const lookupKey = (lat, lon) => `wi-lookup-v11:${lat.toFixed(1)},${lon.toFixed(1)}`; // v11: hail once, damage-threat minimums, 5-mile tornado/hail reports
 
 function lookupMessage(text) {
   const panel = $('lookup-result');

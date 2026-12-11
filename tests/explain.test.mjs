@@ -132,10 +132,11 @@ test('worse-together bonuses show both scales multiplied', () => {
 
 test('storm reports nearby show units × closeness for each report', async () => {
   const { stormReportsRow } = await import('../js/scoring.js');
-  const row = stormReportsRow([{ kind: 'hail', magnitude: 2, distanceMi: 5, dir: 'E' }, { kind: 'windDamage', distanceMi: 2, dir: 'N' }]);
+  const row = stormReportsRow([{ kind: 'hail', magnitude: 2, distanceMi: 2, dir: 'E' }, { kind: 'windDamage', distanceMi: 3, dir: 'N' }]);
   const x = explainImpactFactor(row);
   assert.equal(x.steps.length, 3);
-  assert.equal(x.steps[0].text, '2 units × closeness (1 − 5 ÷ 15 = 0.667) = 1.333');
+  assert.equal(x.steps[0].text, '2 units × closeness (1 − 2 ÷ 5 = 0.6) = 1.2');
+  assert.equal(x.steps[1].text, '1 units × closeness (1 − 3 ÷ 15 = 0.8) = 0.8');
   assert.equal(step(x, 'Points').text, `20 × ${num(row.s, 3)} units = ${fixed(row.points, 2)}`);
 });
 

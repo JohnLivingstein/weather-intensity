@@ -389,9 +389,10 @@ function comboInputs(c, byKey) {
 export const STORM_REPORTS = {
   radiusMi: 15,
   pointsPerUnit: 20,
+  // Tornado tracks and hail swaths are narrow: they count out to 5 mi, not 15.
   kinds: {
-    tornado: { label: 'Tornado', units: (r) => 4 + (r.ef ?? 0), describe: (r) => `Tornado${r.ef != null ? ` (EF${r.ef})` : ''}` },
-    hail: { label: 'Hail', units: (r) => r.magnitude ?? 1, describe: (r) => `Hail ${r.magnitude ?? '?'} in` },
+    tornado: { label: 'Tornado', radiusMi: 5, units: (r) => 4 + (r.ef ?? 0), describe: (r) => `Tornado${r.ef != null ? ` (EF${r.ef})` : ''}` },
+    hail: { label: 'Hail', radiusMi: 5, units: (r) => r.magnitude ?? 1, describe: (r) => `Hail ${r.magnitude ?? '?'} in` },
     windGust: { label: 'Wind gust', units: (r) => Math.max(0, ((r.magnitude ?? 58) - 40) / 18), describe: (r) => `Gust ${r.magnitude ?? '?'} mph` },
     windDamage: { label: 'Wind damage', units: () => 1, describe: () => 'Wind damage' },
     flashFlood: { label: 'Flash flood', units: () => 1, describe: () => 'Flash flooding' },
@@ -427,30 +428,47 @@ export function stormReportKind(typetext) {
  * The "Reported storms nearby" row for a set of reports (each with kind,
  * distanceMi and its fields), or null when reports weren't looked up.
  */
-export function stormReportsRow(reports) {
+export function stormReportsRow(reports, { hailPoints = 0 } = {}) {
   if (!Array.isArray(reports)) return null;
   const { radiusMi, pointsPerUnit, kinds } = STORM_REPORTS;
   const best = new Map(); // kind → { contrib, report }
   for (const r of reports) {
     const k = kinds[r.kind];
-    if (!k || r.distanceMi == null || r.distanceMi > radiusMi) continue;
+    const reach = k?.radiusMi ?? radiusMi;
+    if (!k || r.distanceMi == null || r.distanceMi > reach) continue;
     // Rain, snow and ice totals are what the accumulation factors measure; counting their
     // reports too gave a 14 in snow report 52 points against the snow factor's 4.7.
     if (!SCORED_REPORT_KINDS.has(r.kind)) continue;
-    const closeness = Math.max(0, 1 - r.distanceMi / radiusMi);
+    const closeness = Math.max(0, 1 - r.distanceMi / reach);
     const contrib = closeness * k.units(r);
-    if (contrib > 0 && (!best.has(r.kind) || contrib > best.get(r.kind).contrib)) best.set(r.kind, { contrib, report: r, closeness });
+    if (contrib > 0 && (!best.has(r.kind) || contrib > best.get(r.kind).contrib)) best.set(r.kind, { contrib, report: r, closeness, reach });
   }
-  const parts = [...best.values()].sort((a, b) => b.contrib - a.contrib);
+  // Hail counts once: the Hail factor (the size a warning expects, or a station measured)
+  // and a hail report describe the same stones, so the report only adds what goes beyond
+  // the Hail factor's points.
+  const hail = best.get('hail');
+  if (hail && hailPoints > 0) {
+    const full = hail.contrib;
+    hail.deducted = Math.min(hailPoints, pointsPerUnit * full);
+    hail.contrib = Math.max(0, full - hailPoints / pointsPerUnit);
+    hail.fullContrib = full;
+    if (hail.contrib === 0) { best.delete('hail'); best.set('hail', { ...hail, counted: false }); }
+  }
+  const parts = [...best.values()].filter((p) => p.counted !== false).sort((a, b) => b.contrib - a.contrib);
+  const notCounted = [...best.values()].filter((p) => p.counted === false);
   const s = parts.reduce((t, p) => t + p.contrib, 0);
   return {
     key: 'stormReports', label: 'Reported storms nearby', weight: pointsPerUnit, unit: '', extra: true, missing: false,
     s, points: pointsPerUnit * s,
     display: parts.length
       ? parts.map((p) => `${kinds[p.report.kind].describe(p.report)} ${fmt(p.report.distanceMi, 0)} mi${p.report.dir ? ` ${p.report.dir}` : ''}`).join(' · ')
-      : `None within ${radiusMi} mi`,
-    scaleNote: `${pointsPerUnit} points per unit × closeness (1 at your location → 0 at ${radiusMi} mi)`,
-    reports: parts.map((p) => ({ ...p.report, units: kinds[p.report.kind].units(p.report), closeness: p.closeness })),
+        + (notCounted.length ? ' · hail already counted in Hail size' : '')
+      : notCounted.length ? 'Hail reported nearby, already counted in Hail size' : `None within ${radiusMi} mi`,
+    scaleNote: `${pointsPerUnit} points per unit × closeness (1 at your location → 0 at ${radiusMi} mi, 5 mi for tornadoes and hail)`,
+    reports: parts.map((p) => ({
+      ...p.report, units: kinds[p.report.kind].units(p.report), closeness: p.closeness, reachMi: p.reach,
+      ...(p.deducted ? { hailDeducted: p.deducted } : {}),
+    })),
   };
 }
 
@@ -459,6 +477,11 @@ export function stormReportsRow(reports) {
 /* ------------------------------------------------------------------ */
 
 export const ALERT_FLOORS = { advisory: 40, watch: 55, warning: 75, extreme: 90 };
+// Severe Thunderstorm and Flash Flood Warnings carry a damage-threat tag: "considerable"
+// (70 mph gusts or 1.75 in hail; considerable flash flooding), "destructive" (80 mph or
+// 2.75 in hail; it sets off phones' emergency alerts, as a Tornado Warning does) and
+// "catastrophic" (a Flash Flood Emergency).
+export const DAMAGE_FLOORS = { considerable: 85, destructive: 100, catastrophic: 150 };
 // Tornado Warnings get their own, higher minimums, read from the warning's own tags.
 export const TORNADO_FLOORS = { warning: 100, observed: 125, considerable: 150, catastrophic: 200 };
 // Above an alert's minimum the weather still counts: this share of its points is added on top.
@@ -512,9 +535,13 @@ export function alertFloor(alert) {
     if (String(alert.tornadoDetection || '').toUpperCase() === 'OBSERVED') return { level: 'tornadoObserved', floor: TORNADO_FLOORS.observed };
     return { level: 'tornado', floor: TORNADO_FLOORS.warning };
   }
+  if (e.includes('warning') && threat === 'CATASTROPHIC') return { level: 'catastrophic', floor: DAMAGE_FLOORS.catastrophic };
+  if (e.includes('flash flood emergency')) return { level: 'catastrophic', floor: DAMAGE_FLOORS.catastrophic };
+  if (e.includes('warning') && threat === 'DESTRUCTIVE') return { level: 'destructive', floor: DAMAGE_FLOORS.destructive };
   if (alert.severity === 'Extreme' || e.includes('emergency') || threat === 'CATASTROPHIC') {
     return { level: 'extreme', floor: ALERT_FLOORS.extreme };
   }
+  if (e.includes('warning') && threat === 'CONSIDERABLE') return { level: 'considerable', floor: DAMAGE_FLOORS.considerable };
   if (e.includes('warning')) return { level: 'warning', floor: ALERT_FLOORS.warning };
   if (e.includes('watch')) return { level: 'watch', floor: ALERT_FLOORS.watch };
   if (e.includes('advisory')) return { level: 'advisory', floor: ALERT_FLOORS.advisory };
@@ -556,6 +583,8 @@ export const WEATHER_CRITERIA = [
   [(c) => c.feelsLikeF != null && c.feelsLikeF >= 105, 'Extreme Heat Warning–level heat', ALERT_FLOORS.warning],
   [(c) => (c.snow12hIn ?? 0) >= 6, 'Winter Storm Warning–level snow', ALERT_FLOORS.warning],
   [(c) => (c.ice12hIn ?? 0) >= 0.25, 'Ice Storm Warning–level ice', ALERT_FLOORS.warning],
+  [(c) => (c.hailIn ?? 0) >= 2.75 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 80), 'Severe Thunderstorm Warning–level storm (destructive)', DAMAGE_FLOORS.destructive],
+  [(c) => (c.hailIn ?? 0) >= 1.75 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 70), 'Severe Thunderstorm Warning–level storm (considerable damage)', DAMAGE_FLOORS.considerable],
   [(c) => (c.hailIn ?? 0) >= 1 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 58), 'Severe Thunderstorm Warning–level storm', ALERT_FLOORS.warning],
   [(c) => snowingNow(c) && c.visibilityMi != null && c.visibilityMi <= 0.25 && (c.gustMph ?? 0) >= 35, 'Blizzard Warning–level snow and wind', ALERT_FLOORS.warning],
   [(c) => (c.gustMph ?? 0) >= 46 || (c.windMph ?? 0) >= 31, 'Wind Advisory–level wind', ALERT_FLOORS.advisory],
@@ -660,7 +689,7 @@ export function computeImpact(c, opts = {}) {
   }
 
   // What actually happened nearby (only for hours where reports were looked up).
-  const reportsRow = stormReportsRow(c.stormReports);
+  const reportsRow = stormReportsRow(c.stormReports, { hailPoints: byKey.hail && !byKey.hail.missing ? byKey.hail.points : 0 });
   if (reportsRow) factors.push(reportsRow);
 
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
@@ -712,6 +741,70 @@ export const NO_CLIMATOLOGY = [
 ];
 
 /**
+ * Rain and snow totals are lopsided (most hours have none), so a mean and
+ * standard deviation make an ordinary wet day look like a 5–6σ event. For
+ * these the normals also keep how often it was dry and a few percentiles, and
+ * z comes from rarity instead: the share of the record that was drier,
+ * converted to the matching point on a bell curve. Past the wettest reading
+ * on record, z keeps climbing in a straight line (no cap).
+ */
+export const RARITY_VARS = ['precip12hIn', 'snow12hIn'];
+/** Percentile levels the normals keep for RARITY_VARS, between "dry" and "most on record". */
+export const RARITY_P = [0.25, 0.5, 0.75, 0.9, 0.95, 0.975, 0.99, 0.995];
+const DRY_IN = 0.0005;
+
+/** Inverse of the standard normal CDF (Acklam's approximation, |error| < 1.2e-9). */
+export function inverseNormal(p) {
+  if (!(p > 0 && p < 1)) return p <= 0 ? -Infinity : Infinity;
+  const a = [-3.969683028665376e1, 2.209460984245205e2, -2.759285104469687e2, 1.38357751867269e2, -3.066479806614716e1, 2.506628277459239];
+  const b = [-5.447609879822406e1, 1.615858368580409e2, -1.556989798598866e2, 6.680131188771972e1, -1.328068155288572e1];
+  const c = [-7.784894002430293e-3, -3.223964580411365e-1, -2.400758277161838, -2.549732539343734, 4.374664141464968, 2.938163982698783];
+  const d = [7.784695709041462e-3, 3.224671290700398e-1, 2.445134137142996, 3.754408661907416];
+  const lo = 0.02425;
+  if (p < lo) { const q = Math.sqrt(-2 * Math.log(p)); return (((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+  if (p > 1 - lo) { const q = Math.sqrt(-2 * Math.log(1 - p)); return -(((((c[0] * q + c[1]) * q + c[2]) * q + c[3]) * q + c[4]) * q + c[5]) / ((((d[0] * q + d[1]) * q + d[2]) * q + d[3]) * q + 1); }
+  const q = p - 0.5, r = q * q;
+  return (((((a[0] * r + a[1]) * r + a[2]) * r + a[3]) * r + a[4]) * r + a[5]) * q / (((((b[0] * r + b[1]) * r + b[2]) * r + b[3]) * r + b[4]) * r + 1);
+}
+
+/**
+ * z from rarity for a lopsided total. st.q = [share dry, value at each RARITY_P, most on record].
+ * Returns { z, p, beyondRecord }. Dry when dry is usual (half the record or more) is z = 0.
+ */
+export function rarityZ(x, st, sigmaFloor) {
+  const [dry, ...rest] = st.q;
+  const vals = rest.slice(0, RARITY_P.length), max = rest[RARITY_P.length];
+  const n = Math.max(2, st.n);
+  const pTop = 1 - 1 / (2 * n);
+  if (!(x > DRY_IN)) {
+    // a tie with every dry reading: the point of that group closest to the median
+    const p = dry >= 0.5 ? 0.5 : Math.max(dry, 1 / (2 * n));
+    return { z: inverseNormal(p), p, beyondRecord: false };
+  }
+  if (x > max) {
+    // past the wettest on record: a straight line with the slope of the top of the record
+    const zTop = inverseNormal(pTop);
+    const v99 = vals[RARITY_P.indexOf(0.99)];
+    const slope = max - v99 > 1e-6 ? (zTop - inverseNormal(0.99)) / (max - v99) : 1 / sigmaFloor;
+    return { z: zTop + (x - Math.max(max, 0)) * slope, p: pTop, beyondRecord: true };
+  }
+  // the record's CDF, straight lines between its stored points
+  const pts = [[0, dry]];
+  RARITY_P.forEach((pp, i) => { if (pp > dry && vals[i] > pts[pts.length - 1][0]) pts.push([vals[i], pp]); });
+  if (max > pts[pts.length - 1][0]) pts.push([max, pTop]);
+  let p = pts[pts.length - 1][1];
+  for (let i = 1; i < pts.length; i++) {
+    if (x <= pts[i][0]) {
+      const [v0, p0] = pts[i - 1], [v1, p1] = pts[i];
+      p = p0 + ((p1 - p0) * (x - v0)) / (v1 - v0);
+      break;
+    }
+  }
+  p = Math.min(pTop, Math.max(1 / (2 * n), p));
+  return { z: inverseNormal(p), p, beyondRecord: false };
+}
+
+/**
  * @param {object} current values keyed like ANOMALY_FACTORS (feelsLikeF, dewPointF, …)
  * @param {object} climo { [key]: { mean, std, n } } for this location, date ±7 days and hour
  */
@@ -721,6 +814,10 @@ export function computeAnomaly(current, climo) {
     const st = climo ? climo[f.key] : null;
     if (v == null || !st || st.n < 30 || st.mean == null) {
       return { key: f.key, label: f.label, unit: f.unit, weight: f.weight, missing: true, points: 0 };
+    }
+    if (st.q && RARITY_VARS.includes(f.key)) {
+      const { z, p, beyondRecord } = rarityZ(v, st, f.sigmaFloor);
+      return { key: f.key, label: f.label, unit: f.unit, weight: f.weight, missing: false, value: v, mean: st.mean, std: st.std, n: st.n, z, rarity: { p, q: st.q, beyondRecord } };
     }
     const sigma = Math.max(st.std, f.sigmaFloor);
     const z = (v - st.mean) / sigma;

@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, RARITY_P, fmt } from './scoring.js';
 
 export const MINUS = '−';
 
@@ -218,10 +218,13 @@ function explainReports(f) {
   const reps = f.reports || [];
   const steps = reps.map((r) => {
     const units = r.units ?? kinds[r.kind]?.units(r) ?? 0;
-    const close = r.closeness ?? Math.max(0, 1 - r.distanceMi / radiusMi);
+    const reach = r.reachMi ?? kinds[r.kind]?.radiusMi ?? radiusMi;
+    const close = r.closeness ?? Math.max(0, 1 - r.distanceMi / reach);
+    const full = units * close;
+    const less = r.hailDeducted ? ` − ${num(r.hailDeducted / pointsPerUnit, 3)} already counted in Hail size = ${num(full - r.hailDeducted / pointsPerUnit, 3)}` : '';
     return {
       label: `${kinds[r.kind]?.describe(r) || r.typetext}, ${num(r.distanceMi, 1)} mi${r.dir ? ` ${r.dir}` : ''}`,
-      text: `${num(units, 2)} units × closeness (1 − ${num(r.distanceMi, 1)} ÷ ${radiusMi} = ${num(close, 3)}) = ${num(units * close, 3)}`,
+      text: `${num(units, 2)} units × closeness (1 − ${num(r.distanceMi, 1)} ÷ ${reach} = ${num(close, 3)}) = ${num(full, 3)}${less}`,
       math: true,
     };
   });
@@ -230,8 +233,8 @@ function explainReports(f) {
     status: f.points > 0 ? 'scoring' : 'zero',
     steps,
     verdict: reps.length
-      ? `What people actually reported within ${radiusMi} miles. The strongest report of each kind counts, closer counts more, and different kinds add up.`
-      : `No storm reports within ${radiusMi} miles.`,
+      ? `What people actually reported nearby: tornadoes and hail within 5 miles, wind and flooding within ${radiusMi}. The strongest report of each kind counts, closer counts more, different kinds add up, and hail only adds what goes beyond the Hail size factor.`
+      : `No storm reports nearby.`,
   };
 }
 
@@ -258,6 +261,7 @@ export function explainAnomalyFactor(r, coverage = 1) {
   }
   const unit = anomalyUnit(r.unit);
   const def = ANOMALY_FACTORS.find((x) => x.key === r.key);
+  if (r.rarity) return explainRarity(r, coverage, unit);
   const sigma = r.sigma ?? Math.max(r.std, def?.sigmaFloor ?? 0);
   const weightUsed = r.weightUsed ?? r.weight;
   const steps = [
@@ -287,6 +291,44 @@ export function explainAnomalyFactor(r, coverage = 1) {
     ? 'Right at normal for this place, date and hour.'
     : `${fixed(az, 1)} standard deviations ${r.z > 0 ? 'above' : 'below'} normal. Above and below count the same.`;
   return { status: r.points > 0 ? 'scoring' : 'zero', steps, verdict, scale: { z: r.z, normal: unit(num(r.mean, Math.abs(r.mean) < 1 ? 2 : 1)) } };
+}
+
+/** A rain or snow total, scored by rarity (scoring.js rarityZ). */
+function explainRarity(r, coverage, unit) {
+  const { p, q, beyondRecord } = r.rarity;
+  const [dry, ...rest] = q;
+  const vals = rest.slice(0, RARITY_P.length), max = rest[RARITY_P.length];
+  const v90 = vals[RARITY_P.indexOf(0.9)], v99 = vals[RARITY_P.indexOf(0.99)];
+  const wetWord = r.key === 'snow12hIn' ? 'snowier' : 'wetter';
+  const noneWord = r.key === 'snow12hIn' ? 'no snow' : 'dry';
+  const weightUsed = r.weightUsed ?? r.weight;
+  const steps = [
+    { label: 'Now', text: unit(num(r.value, 2)) },
+    { label: 'The record', text: `${num(dry * 100, 0)}% of ${(r.n || 0).toLocaleString('en-US')} hourly readings were ${noneWord}; 90% were at most ${unit(num(v90, 2))}, 99% at most ${unit(num(v99, 2))}, the most ${unit(num(max, 2))}` },
+    {
+      label: 'How rare',
+      text: beyondRecord ? `More than the most on record (${unit(num(max, 2))})`
+        : !(r.value > 0.0005) ? (dry >= 0.5 ? `${cap(noneWord)}, as most of the record is` : `${cap(noneWord)}, which only ${num(dry * 100, 0)}% of the record was`)
+          : `${cap(wetWord)} than ${num(p * 100, 1)}% of the record`,
+    },
+    {
+      label: 'z',
+      text: beyondRecord ? `the record's top, extended in a straight line with the slope of its top 1% = ${signed(r.z, 3)}`
+        : `the point on a bell curve with ${num(p * 100, 1)}% below it = ${signed(r.z, 3)}`,
+      math: true,
+    },
+  ];
+  steps.push(Math.abs(weightUsed - r.weight) > 1e-9
+    ? { label: 'Weight', text: `${num(r.weight, 2)} ÷ ${num(coverage, 2)} (only the factors with data count) = ${num(weightUsed, 3)}`, math: true }
+    : { label: 'Weight', text: num(r.weight, 2) });
+  steps.push({ label: 'Points', text: `33.33 × weight × |z| = 33.33 × ${num(weightUsed, 3)} × ${num(Math.abs(r.z), 3)} = ${fixed(r.points, 2)}`, math: true });
+  const az = Math.abs(r.z);
+  return {
+    status: r.points > 0 ? 'scoring' : 'zero',
+    steps,
+    verdict: `${az < 0.05 ? 'Right at normal.' : `As rare as ${fixed(az, 1)} standard deviations ${r.z > 0 ? 'above' : 'below'} normal.`} Rain and snow totals are scored by how rare they are, because most hours have none: an average and spread would make an ordinary wet day look like a once-in-decades one.`,
+    scale: { z: r.z, normal: unit(num(r.mean, Math.abs(r.mean) < 1 ? 2 : 1)) },
+  };
 }
 
 /* ------------------------------------------------------------------ */

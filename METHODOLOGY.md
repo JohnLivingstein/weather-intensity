@@ -133,7 +133,7 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 
   Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 101 (Extreme). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
 - **Unknown type**: if nothing says what is falling, the app guesses snow at 34 °F or colder and rain above.
-- **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 333 (Catastrophic), 218 of it from the tornado and storm reports.
+- **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 321 (Catastrophic), 206 of it from the tornado and storm reports.
 - **Hail**: the water in a hailstorm is scored here as rain. The stones themselves are scored by the separate Hail factor (§2.4.1).
 
 - **Freezing rain and sleet count at their multiplier only up to their own severe rate** (0.012 and 0.025 in/hr, the rates at which a glaze or pellets make every untreated surface treacherous). Beyond that, extra water adds danger the way heavy snow does (× 6), through more ice on trees and lines, rather than another × 25. Without this, 0.25 in/hr of freezing rain alone scored 415, above an EF5 tornado at your doorstep. Now it scores 144 (Extreme), and 0.10 in/hr, a major ice storm, scores 94 (Severe):
@@ -177,7 +177,10 @@ If an NWS alert is in effect, it sets a minimum, and the weather still adds a qu
 | Advisory (e.g. Winter Weather Advisory, Wind Advisory) | 40 |
 | Watch (e.g. Winter Storm Watch, Tornado Watch) | 55 |
 | Warning (e.g. Blizzard Warning, Severe Thunderstorm Warning) | 75 |
-| Extreme or Emergency (NWS severity "Extreme", any "Emergency", or a "catastrophic" damage tag) | 90 |
+| Severe Thunderstorm or Flash Flood Warning tagged "considerable" damage (70 mph or 1¾ in hail; considerable flash flooding) | 85 |
+| Extreme or Emergency (NWS severity "Extreme" or any other "Emergency") | 90 |
+| Severe Thunderstorm Warning tagged "destructive" (80 mph or 2¾ in hail; it sets off phones' emergency alerts, as a Tornado Warning does) | 100 |
+| Flash Flood Emergency (or any warning tagged "catastrophic") | 150 |
 | **Tornado Warning**, radar-indicated | **100** |
 | Tornado Warning, tornado confirmed (tag "observed") | 125 |
 | Tornado Warning with a "considerable" damage threat (a PDS warning) | 150 |
@@ -224,6 +227,8 @@ So weather that meets an NWS alert criterion counts as that alert, issued or not
 | Heat index 105 °F or hotter | Extreme Heat Warning | 75 |
 | 6 in of snow in 12 h | Winter Storm Warning | 75 |
 | ¼ in of ice in 12 h | Ice Storm Warning | 75 |
+| Hail 2¾ in, or thunder with 80 mph gusts | Severe Thunderstorm Warning, destructive | 100 |
+| Hail 1¾ in, or thunder with 70 mph gusts | Severe Thunderstorm Warning, considerable damage | 85 |
 | Hail 1 in, or thunder with 58 mph gusts | Severe Thunderstorm Warning | 75 |
 | Snow falling, visibility ¼ mi, gusts 35 mph | Blizzard Warning | 75 |
 | Gusts 46 mph or wind 31 mph | Wind Advisory | 40 |
@@ -279,7 +284,7 @@ This is a deliberate change from the original "everything adds in a straight lin
 
 Forecasts, models and even weather stations can miss a storm: a tornado path is a few hundred yards wide, and a station may be 10 miles away. So the score also counts what people actually saw. That means **NWS Local Storm Reports**, filed by trained spotters, police, emergency managers and NWS damage surveys, and fetched from the Iowa Environmental Mesonet archive. This applies to every day: right now (reports from the last 90 minutes), history, and looked-up dates.
 
-Each report within **15 miles** becomes "units" of severity, linear in its size:
+Each report becomes "units" of severity, linear in its size. Tornadoes and hail count within **5 miles**, because their tracks and swaths are narrow; everything else within **15 miles**:
 
 | Report | Units |
 |---|---|
@@ -294,18 +299,20 @@ Each report within **15 miles** becomes "units" of severity, linear in its size:
 
 ```
 points = 20 × Σ over kinds of report ( closeness × units of the strongest report of that kind )
-closeness = 1 − distance ÷ 15 mi        (1 at your location, 0 at 15 miles)
+closeness = 1 − distance ÷ reach        (1 at your location; reach 5 mi for tornadoes and hail, 15 mi otherwise)
 ```
 
 - **Linear and uncapped**, like everything else: twice the hail, or twice as close, gives twice the points. An EF-5 at your location adds 180.
 - **Counted once per kind:** the strongest report of each kind counts, so five reports of the same tornado count once. Different kinds add up, such as a tornado plus hail.
+- **Hail counts once.** The Hail factor (§2.4.1) and a hail report describe the same stones, so a hail report only adds the points that go beyond the Hail factor's. On May 17, 2026 at the default location, the warning's 1¾ in hail gave the Hail factor 37.5 points; a 2 in report 5 miles away now adds nothing more.
+- **Why 5 miles for tornadoes and hail:** a tornado path is a few hundred yards wide and a hail swath a few miles, so at 15 miles an EF1 still added 20 points to a place it never touched.
 - **Timing:** events count in the hour they happened.
 - **Totals don't count twice.** A 14 in snow report 2 miles away used to add 52 points while the snow-accumulation factor gave the same 14 in only 4.7, and a 5 in rain report added 64 points to each of 12 hours. Totals are now shown but not scored.
 - **Left out:** marine reports, waterspouts and funnel clouds that didn't touch down.
 - **On top of the 100:** these points are added on top of the 14 factors and the combination bonuses, and before the alert minimums.
 - **Examples:**
-  - An EF-1 touching down 3 miles away adds 20 × 0.8 × 5 = **80**.
-  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **202 (Destructive)**: 92 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+  - An EF-1 touching down 1 mile away adds 20 × 0.8 × 5 = **80**; 3 miles away, 20 × 0.4 × 5 = **40**.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **186 (Violent)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
 - **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
 
 ### 2.8 Why these weights (and the changes I made)
@@ -366,6 +373,22 @@ Then:
 Anomaly = (100 / 3) × Σ  w_i · |z_i|          (the weights w_i add up to 1)
 ```
 
+**Rain and snow totals are scored by rarity instead.** Most hours have no rain or snow at all (62% of December middays at the default location), so the record is lopsided and its standard deviation is tiny: an ordinary wet day came out as a 5–6σ event. For these two factors, z is the point on a bell curve with the same share below it as the share of the 30-year record that was drier:
+
+```
+z = the bell-curve point with p below it      p = share of the record below today's total
+```
+
+| 12-h rain, December midday | Wetter than | z by mean and σ (before) | z by rarity |
+|---:|---:|---:|---:|
+| 0.1 in | 90% of the record | 0.6 | 1.3 |
+| 0.3 in | 96% | 2.6 | 1.8 |
+| 0.6 in | 99.3% | 5.6 | 2.4 |
+
+- Dry when dry is usual (half the record or more) is exactly normal, z = 0; dry when it's usually wet counts as below normal.
+- Past the wettest on record, z keeps climbing in a straight line, with the slope of the top 1% of the record, so there is still no cap.
+- The normals keep, for these two factors, the share of the record that was dry, its 25th to 99.5th percentiles and the most on record, and draw the curve through them (accurate to about 0.05σ against all 1,350 readings).
+
 If every factor is 3 standard deviations from normal, in either direction, Anomaly = (100/3) × 3 = **100**. Six standard deviations is 200, and so on, with no cap. Unusually calm, cold or dry counts just as much as unusually stormy, warm or wet; the breakdown shows the direction.
 
 ### 3.2 What "normal" means here
@@ -374,7 +397,7 @@ If every factor is 3 standard deviations from normal, in either direction, Anoma
 - **Years**: the last 30 complete years (today, that is 1996–2025).
 - **Date**: today ± 7 days in each of those years.
 - **Hour**: the current local hour ± 1 hour. 3 pm is compared with 2–4 pm, not with the daily average, so afternoons do not always look "warm" and nights "cold".
-- That gives about **30 × 15 × 3 ≈ 1,350 hourly samples** per factor. Their mean and standard deviation define normal.
+- That gives about **30 × 15 × 3 ≈ 1,350 hourly samples** per factor. Their mean and standard deviation define normal; for rain and snow totals, so do their percentiles (§3.1).
 
 ### 3.3 Factors and weights
 
@@ -392,7 +415,7 @@ If every factor is 3 standard deviations from normal, in either direction, Anoma
 
 - **Feels-like gets the most weight.** Temperature is what people notice first as "not normal for December".
 - **Precipitation and snow use 12-hour totals, not the hourly rate.** In any given hour it is usually not precipitating, so hourly precipitation has a tiny standard deviation, and even ordinary rain would score as a "20σ event". A 12-hour total measures how unusual this storm is, which is what you want to know.
-- **The σ floor** stops division by almost zero where the record has almost no spread, such as July snowfall. It only replaces a tiny standard deviation with a small fixed one. The score is still a straight line in the current value, with no cap.
+- **The σ floor** stops division by almost zero where the record has almost no spread. For rain and snow it only sets the slope past the most on record when the record has no spread at all (July snowfall: always zero). It only replaces a tiny standard deviation with a small fixed one. The score is still a straight line in the current value, with no cap.
 
 ### 3.4 Factors with no 30-year record
 
@@ -485,11 +508,11 @@ The normals below are the app's real 1996–2025 values for the fallback locatio
 | Dew point | 52.0 °F | 24.0 ± 10.6 | +2.63 | 0.10 | **8.8** |
 | Sustained wind | 24.0 mph | 11.1 ± 4.9 | +2.61 | 0.10 | **8.7** |
 | Wind gusts | 45.0 mph | 20.7 ± 8.0 | +3.04 | 0.10 | **10.1** |
-| Precipitation (12 h) | 0.60 in | 0.04 ± 0.10 | +5.58 | 0.15 | **27.9** |
-| Snowfall (12 h) | 0.00 in | 0.13 ± 0.42 | −0.30 | 0.10 | **1.0** |
+| Precipitation (12 h) | 0.60 in | 0.04 ± 0.10; dry 62%, 99% ≤ 0.52 in | +2.44 by rarity (wetter than 99.3%) | 0.15 | **12.2** |
+| Snowfall (12 h) | 0.00 in | 0.13 ± 0.42; none 70% of the time | 0.00 (no snow is usual) | 0.10 | **0.0** |
 | Cloud cover | 100 % | 79 ± 32 | +0.66 | 0.05 | **1.1** |
 | Pressure change (3 h) | −5.5 mb | −0.4 ± 2.0 | −2.62 | 0.05 | **4.4** |
-| **Anomaly Score** | | | | | **95.8 — Very unusual** |
+| **Anomaly Score** | | | | | **79.0 — Very unusual** (95.8 before rain and snow were scored by rarity) |
 
 With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Score of only **20.6 (Noticeable)**, or 40 + 20.6 ÷ 4 = 45.2 if NWS issues a Wind Advisory for those gusts. It is very unusual, but not dangerous. That gap is why the app shows both numbers.
 

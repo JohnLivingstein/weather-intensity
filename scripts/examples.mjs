@@ -25,7 +25,9 @@ for (const key of pick) {
 const climo = {
   feelsLikeF: { mean: 24.292, std: 11.635, n: 1350 }, dewPointF: { mean: 24.019, std: 10.635, n: 1350 },
   windMph: { mean: 11.144, std: 4.925, n: 1350 }, gustMph: { mean: 20.692, std: 8.009, n: 1350 },
-  precip12hIn: { mean: 0.036, std: 0.101, n: 1350 }, snow12hIn: { mean: 0.127, std: 0.421, n: 1350 },
+  // rain and snow totals also keep [share dry, percentiles 25…99.5, most on record] (scored by rarity)
+  precip12hIn: { mean: 0.036, std: 0.101, n: 1350, q: [0.6185, 0, 0, 0.02, 0.099, 0.229, 0.353, 0.516, 0.679, 0.992] },
+  snow12hIn: { mean: 0.127, std: 0.421, n: 1350, q: [0.6985, 0, 0, 0.056, 0.25, 0.636, 1.578, 2.371, 2.91, 3.805] },
   skyPct: { mean: 78.674, std: 32.184, n: 1350 }, pressureChange3hMb: { mean: -0.374, std: 1.96, n: 1350 },
 };
 const now = { feelsLikeF: 58, dewPointF: 52, windMph: 24, gustMph: 45, precip12hIn: 0.6, snow12hIn: 0, skyPct: 100, pressureChange3hMb: -5.5 };

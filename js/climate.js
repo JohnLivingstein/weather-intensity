@@ -6,7 +6,7 @@
 // (calendar day, hour of day) within ±14 days of the fetch date. The table is
 // cached, so the archive is downloaded about once a month per place.
 
-import { feelsLikeF } from './scoring.js';
+import { feelsLikeF, RARITY_VARS, RARITY_P } from './scoring.js';
 
 const ARCHIVE = 'https://archive-api.open-meteo.com/v1/archive';
 const HOURLY = 'temperature_2m,relative_humidity_2m,dew_point_2m,wind_speed_10m,wind_gusts_10m,precipitation,snowfall,cloud_cover,pressure_msl';
@@ -18,7 +18,7 @@ export const CLIMO = {
   coverDays: 14,      // the cached table covers today ± this many days
   minYears: 10,       // fewer usable years than this → no climatology
   partialRetryMs: 6 * 3600e3, // retry a partial download after 6 h
-  version: 3,
+  version: 4, // 4: percentiles for rain and snow totals (Anomaly z from rarity)
 };
 // Order of the stored stats; also the Anomaly factor keys.
 export const CLIMO_VARS = ['feelsLikeF', 'dewPointF', 'windMph', 'gustMph', 'precip12hIn', 'snow12hIn', 'skyPct', 'pressureChange3hMb'];
@@ -49,8 +49,8 @@ function wrap(table) {
       const cell = row[h];
       const out = {};
       CLIMO_VARS.forEach((k, i) => {
-        const [mean, std, n] = cell[i];
-        out[k] = n ? { mean, std, n } : null;
+        const [mean, std, n, q] = cell[i];
+        out[k] = n ? { mean, std, n, ...(q ? { q } : {}) } : null;
       });
       return out;
     },
@@ -144,7 +144,7 @@ async function buildTable({ lat, lon, local, getJSON, concurrency, onProgress })
     const label = mmdd(Date.UTC(2001, local.m - 1, local.d) + c * DAY); // non-leap reference year
     const hours = [];
     for (let h = 0; h < 24; h++) {
-      const acc = CLIMO_VARS.map(() => ({ n: 0, sum: 0, sumSq: 0 }));
+      const acc = CLIMO_VARS.map((k) => ({ n: 0, sum: 0, sumSq: 0, ...(RARITY_VARS.includes(k) ? { xs: [] } : {}) }));
       for (const yr of loaded) {
         for (let dd = c - CLIMO.windowDays; dd <= c + CLIMO.windowDays; dd++) {
           const dayStart = yr.center + dd * DAY;
@@ -156,15 +156,18 @@ async function buildTable({ lat, lon, local, getJSON, concurrency, onProgress })
               if (x == null || !Number.isFinite(x)) continue;
               const a = acc[v];
               a.n++; a.sum += x; a.sumSq += x * x;
+              if (a.xs) a.xs.push(x);
             }
           }
         }
       }
-      hours.push(acc.map(({ n, sum, sumSq }) => {
+      hours.push(acc.map(({ n, sum, sumSq, xs }) => {
         if (n < 2) return [null, null, 0];
         const mean = sum / n;
         const variance = Math.max(0, (sumSq - n * mean * mean) / (n - 1));
-        return [round(mean), round(Math.sqrt(variance)), n];
+        const cell = [round(mean), round(Math.sqrt(variance)), n];
+        if (xs) cell.push(rarityTable(xs));
+        return cell;
       }));
     }
     days[label] = hours;
@@ -180,6 +183,14 @@ async function buildTable({ lat, lon, local, getJSON, concurrency, onProgress })
 }
 
 const round = (x) => Math.round(x * 1000) / 1000;
+
+/** [share dry, value at each RARITY_P, most on record] for a lopsided total (scoring.js rarityZ). */
+export function rarityTable(xs) {
+  const v = [...xs].sort((a, b) => a - b);
+  const at = (p) => { const r = p * (v.length - 1), lo = Math.floor(r), hi = Math.ceil(r); return v[lo] + (v[hi] - v[lo]) * (r - lo); };
+  const dry = v.filter((x) => x <= 0.0005).length / v.length;
+  return [Math.round(dry * 10000) / 10000, ...RARITY_P.map((p) => round(at(p))), round(v[v.length - 1])];
+}
 
 /**
  * Turn one archive response into Map(naive-local-time-ms → [values in CLIMO_VARS order]).

@@ -71,7 +71,7 @@ test('alert minimums: Advisory 40, Watch 55, Warning 75, Extreme/Emergency 90; s
   assert.equal(alertFloor({ event: 'Tornado Watch', severity: 'Severe' }).floor, 55);
   assert.equal(alertFloor({ event: 'Severe Thunderstorm Warning', severity: 'Severe' }).floor, 75);
   assert.equal(alertFloor({ event: 'Extreme Wind Warning', severity: 'Extreme' }).floor, 90);
-  assert.equal(alertFloor({ event: 'Flash Flood Warning', severity: 'Severe', damageThreat: 'CATASTROPHIC' }).floor, 90);
+  assert.equal(alertFloor({ event: 'Flash Flood Warning', severity: 'Severe', damageThreat: 'CATASTROPHIC' }).floor, 150, 'a Flash Flood Emergency');
   assert.equal(alertFloor({ event: 'Special Weather Statement', severity: 'Moderate' }).floor, 0);
   assert.equal(alertFloor({ event: 'Child Abduction Emergency', severity: 'Severe' }).floor, 0);
 });
@@ -362,18 +362,21 @@ const report = (kind, distanceMi, extra = {}) => ({ kind, distanceMi, typetext: 
 test('storm reports: a tornado touching down nearby raises the score a lot', () => {
   const calm = computeImpact({ ...CALM, stormReports: [] });
   const tornado = computeImpact({ ...CALM, stormReports: [report('tornado', 3, { ef: 1 })] });
-  // 20 points × closeness (1 − 3/15 = 0.8) × (4 + EF1) = 80
-  assert.ok(Math.abs(tornado.score - calm.score - 80) < 1e-9, `${tornado.score - calm.score}`);
+  // 20 points × closeness (1 − 3/5 = 0.4: tornado tracks are narrow, so 5 mi, not 15) × (4 + EF1) = 40
+  assert.ok(Math.abs(tornado.raw - calm.raw - 40) < 1e-9, `${tornado.raw - calm.raw}`);
   assert.equal(tornado.missing.length, 0, 'not a missing factor');
 });
 
 test('storm reports: linear in size and in closeness, no cap', () => {
   const pts = (reports) => stormReportsRow(reports).points;
-  assert.ok(Math.abs(pts([report('hail', 5, { magnitude: 2 })]) - 2 * pts([report('hail', 5, { magnitude: 1 })])) < 1e-9, 'twice the hail size, twice the points');
+  assert.ok(pts([report('hail', 2, { magnitude: 1 })]) > 0);
+  assert.ok(Math.abs(pts([report('hail', 2, { magnitude: 2 })]) - 2 * pts([report('hail', 2, { magnitude: 1 })])) < 1e-9, 'twice the hail size, twice the points');
   // closeness 1 − d/15: 0 mi → 1, 7.5 mi → 0.5
   assert.ok(Math.abs(pts([report('windDamage', 0)]) - 2 * pts([report('windDamage', 7.5)])) < 1e-9, 'half as close, half the points');
   assert.ok(Math.abs(pts([report('windGust', 0, { magnitude: 94 })]) - 3 * 20) < 1e-9, '94 mph gust = (94 − 40)/18 = 3 units');
-  assert.equal(pts([report('tornado', 15.5)]), 0, 'beyond 15 miles');
+  assert.equal(pts([report('windDamage', 15.5)]), 0, 'beyond 15 miles');
+  assert.equal(pts([report('tornado', 5.5)]), 0, 'tornadoes and hail: beyond 5 miles');
+  assert.equal(pts([report('hail', 5.5, { magnitude: 2 })]), 0);
   assert.ok(pts([report('tornado', 0, { ef: 5 })]) === 180, 'EF5 at your location: 9 units, no cap');
 });
 
@@ -469,5 +472,75 @@ test('rain, snow and ice totals are listed but not scored: the accumulation fact
   const totals = stormReportsRow([{ kind: 'snow', magnitude: 14, distanceMi: 2 }, { kind: 'rain', magnitude: 5, distanceMi: 3 }, { kind: 'ice', magnitude: 0.5, distanceMi: 1 }]);
   assert.equal(totals.points, 0);
   const events = stormReportsRow([{ kind: 'tornado', ef: 1, distanceMi: 3 }, { kind: 'snow', magnitude: 14, distanceMi: 2 }]);
-  assert.ok(Math.abs(events.points - 20 * (1 - 3 / 15) * 5) < 1e-9, 'the tornado counts; the snow total does not');
+  assert.ok(Math.abs(events.points - 20 * (1 - 3 / 5) * 5) < 1e-9, 'the tornado counts; the snow total does not');
+});
+
+test('hail counts once: a hail report only adds what goes beyond the Hail factor', () => {
+  const rep = [{ kind: 'hail', magnitude: 2, distanceMi: 1 }];          // 20 × 0.8 × 2 = 32 points on its own
+  const alone = computeImpact({ ...CALM, stormReports: rep });
+  assert.ok(Math.abs(alone.factors.find((f) => f.key === 'stormReports').points - 32) < 1e-9);
+  // the warning expected 1.75 in: Hail size gives 10 × (1.75² − 0.25) / 0.75 = 37.5, more than the report
+  const both = computeImpact({ ...CALM, hailIn: 1.75, stormReports: rep });
+  const hailPts = both.factors.find((f) => f.key === 'hail').points;
+  assert.ok(Math.abs(hailPts - 37.5) < 1e-9);
+  assert.equal(both.factors.find((f) => f.key === 'stormReports').points, 0, 'the report adds nothing on top');
+  assert.ok(Math.abs(both.raw - alone.raw - (37.5 - 32)) < 1e-9, 'total hail = the larger of the two');
+  // a bigger report than the warning expected adds only the difference
+  const big = computeImpact({ ...CALM, hailIn: 1, stormReports: [{ kind: 'hail', magnitude: 3, distanceMi: 0 }] });
+  assert.ok(Math.abs(big.factors.find((f) => f.key === 'stormReports').points - (60 - 10)) < 1e-9);
+});
+
+test('damage-threat tags raise Severe Thunderstorm and Flash Flood Warnings; weather at those levels counts too', async () => {
+  const { DAMAGE_FLOORS, weatherFloor } = await import('../js/scoring.js');
+  assert.equal(alertFloor({ event: 'Severe Thunderstorm Warning', severity: 'Severe', damageThreat: 'CONSIDERABLE' }).floor, DAMAGE_FLOORS.considerable);
+  assert.equal(alertFloor({ event: 'Severe Thunderstorm Warning', severity: 'Severe', damageThreat: 'DESTRUCTIVE' }).floor, 100);
+  assert.equal(alertFloor({ event: 'Flash Flood Warning', severity: 'Severe', damageThreat: 'CONSIDERABLE' }).floor, 85);
+  assert.equal(alertFloor({ event: 'Flash Flood Emergency', severity: 'Extreme' }).floor, 150);
+  assert.equal(alertFloor({ event: 'Severe Thunderstorm Warning', severity: 'Severe' }).floor, 75);
+  assert.equal(weatherFloor({ ...CALM, hailIn: 2.75 }).floor, 100);
+  assert.equal(weatherFloor({ ...CALM, thunderPct: 100, gustMph: 72 }).floor, 85);
+  assert.equal(weatherFloor({ ...CALM, hailIn: 1.75 }).event, 'Severe Thunderstorm Warning–level storm (considerable damage)');
+});
+
+/* ---------------- Anomaly: rain and snow totals by rarity ---------------- */
+
+test('rain and snow totals are scored by rarity, not by an average and spread', async () => {
+  const { inverseNormal, rarityZ, RARITY_P } = await import('../js/scoring.js');
+  const { rarityTable } = await import('../js/climate.js');
+  assert.ok(Math.abs(inverseNormal(0.975) - 1.959964) < 1e-5);
+  assert.ok(Math.abs(inverseNormal(0.5)) < 1e-12);
+  // a lopsided record: 60% dry, the rest spread up to 1 in
+  const xs = [];
+  for (let i = 0; i < 600; i++) xs.push(0);
+  for (let i = 1; i <= 400; i++) xs.push(i / 400);
+  const q = rarityTable(xs);
+  assert.equal(q.length, RARITY_P.length + 2);
+  assert.equal(q[0], 0.6, 'share dry');
+  assert.equal(q[q.length - 1], 1, 'most on record');
+  const st = { n: xs.length, q, mean: 0.2, std: 0.3 };
+  // dry when dry is usual: right at normal
+  assert.equal(rarityZ(0, st, 0.02).z, 0);
+  // inside the record: the bell-curve point for the share that was drier
+  const mid = rarityZ(0.5, st, 0.02);
+  assert.ok(Math.abs(mid.p - 0.8) < 0.01, `p ${mid.p}`);
+  assert.ok(Math.abs(mid.z - inverseNormal(mid.p)) < 1e-12);
+  // past the record: a straight line, no cap
+  const a = rarityZ(1.5, st, 0.02).z, b = rarityZ(2.0, st, 0.02).z, c = rarityZ(2.5, st, 0.02).z;
+  assert.ok(rarityZ(1.5, st, 0.02).beyondRecord);
+  assert.ok(Math.abs((b - a) - (c - b)) < 1e-9 && b > a);
+  assert.ok(rarityZ(50, st, 0.02).z > 50, 'keeps climbing');
+  // dry when dry is unusual (10% of the record): below normal
+  const wetClimate = { n: 1000, q: [0.1, 0.05, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8], mean: 0.2, std: 0.2 };
+  assert.ok(Math.abs(rarityZ(0, wetClimate, 0.02).z - inverseNormal(0.1)) < 1e-12);
+});
+
+test('the Anomaly uses rarity for rain and snow when the normals have it, else the old average and spread', () => {
+  const base = Object.fromEntries(ANOMALY_FACTORS.map((f) => [f.key, { mean: 10, std: 10, n: 400 }]));
+  const now = Object.fromEntries(ANOMALY_FACTORS.map((f) => [f.key, 10]));
+  const q = [0.62, 0, 0, 0.02, 0.096, 0.204, 0.324, 0.518, 0.704, 0.901];
+  const climo = { ...base, precip12hIn: { mean: 0.04, std: 0.1, n: 1350, q } };
+  const r = computeAnomaly({ ...now, precip12hIn: 0.6 }, climo).factors.find((f) => f.key === 'precip12hIn');
+  assert.ok(r.rarity && r.z > 2.3 && r.z < 2.6, `0.6 in is about 2.4σ by rarity (was 5.6σ): ${r.z}`);
+  const old = computeAnomaly({ ...now, precip12hIn: 0.6 }, { ...base, precip12hIn: { mean: 0.04, std: 0.1, n: 1350 } }).factors.find((f) => f.key === 'precip12hIn');
+  assert.ok(!old.rarity && Math.abs(old.z - 5.6) < 1e-9, 'normals cached before version 27 still work');
 });
