@@ -259,7 +259,7 @@ export function hailSizeFromMetar(raw) {
   return Number(m[6]);
 }
 
-function parseObservation(f) {
+export function parseObservation(f) {
   const p = f.properties || {};
   let thunder = false;
   const cands = [];
@@ -273,9 +273,16 @@ function parseObservation(f) {
     if (word.includes('thunderstorm') || String(w.modifier || '').includes('thunderstorm')) thunder = true;
     // "unknown" precipitation (automated stations that can't tell the type) is light and typeless
     if (word === 'unknown') { cands.push({ type: null, rate: INTENSITY_RATE.snow.light }); continue; }
+    const intensity = w.intensity === 'light' || w.intensity === 'heavy' ? w.intensity : 'moderate';
+    // Small hail / snow pellets: snow pellets near freezing, small hail in a warm storm. Typeless,
+    // so the temperature decides, and it only sets the type when nothing else is reported.
+    if (word === 'small_hail') {
+      if (!intensityMax || INTENSITY_ORDER[intensity] > INTENSITY_ORDER[intensityMax]) intensityMax = intensity;
+      cands.push({ type: null, rate: INTENSITY_RATE.snow[intensity] });
+      continue;
+    }
     const type = precipTypeFromWord(word, w.modifier);
     if (!type) continue;
-    const intensity = w.intensity === 'light' || w.intensity === 'heavy' ? w.intensity : 'moderate';
     if (!intensityMax || INTENSITY_ORDER[intensity] > INTENSITY_ORDER[intensityMax]) intensityMax = intensity;
     const table = word.includes('drizzle') ? INTENSITY_RATE.drizzle : type === 'snow' || type === 'sleet' ? INTENSITY_RATE.snow : INTENSITY_RATE.rain;
     cands.push({ type, rate: table[intensity] });
@@ -742,9 +749,12 @@ export function parseMetarWeather(codes) {
     const add = (type, table) => cands.push({ type, rate: table[intensity] });
     if (/(RA|DZ)/.test(tok)) add(freezing ? 'freezingRain' : 'rain', tok.includes('DZ') && !tok.includes('RA') ? METAR_RATE.drizzle : METAR_RATE.rain);
     if (/PL/.test(tok)) add('sleet', METAR_RATE.snow);
-    if (/(SN|SG|IC|GS)/.test(tok)) add('snow', METAR_RATE.snow);
+    if (/(SN|SG|IC)/.test(tok)) add('snow', METAR_RATE.snow);
     if (/GR/.test(tok)) { add('rain', METAR_RATE.rain); out.hail = 'hail'; }
-    if (/GS/.test(tok) && !out.hail) out.hail = 'small';
+    // GS = small hail or snow pellets: snow pellets near freezing, small hail in a warm thunderstorm
+    // (e.g. "+TSRAGS" at 63 °F). Typeless, so the temperature decides, and it only sets the type
+    // when nothing else is falling (rain in the same report wins).
+    if (/GS/.test(tok)) { cands.push({ type: null, rate: METAR_RATE.snow[intensity] }); if (!out.hail) out.hail = 'small'; }
     // UP = precipitation of unknown type (automated stations): light, type guessed later from temperature
     if (/UP/.test(tok)) cands.push({ type: null, rate: METAR_RATE.snow.light });
   }

@@ -165,3 +165,44 @@ test('right now: the station\'s last-hour gauge total is capped by the intensity
   const p = computeImpact(cur.conditions).factors.find((f) => f.key === 'precip');
   assert.ok(Math.abs(p.value - (0.10 * 6 + 0.40)) < 1e-9, '0.10 as light snow × 6 + 0.40 as rain');
 });
+
+test('small hail (GS) is not snow in a warm thunderstorm; the temperature decides', async () => {
+  const { computeImpact } = await import('../js/scoring.js');
+  // rain in the same report sets the type; GS is passed on as small hail
+  assert.deepEqual(parseMetarWeather('+TSRAGS FG'), { types: ['rain'], thunder: true, impliedRateIn: 0.4, hail: 'small' });
+  // on its own it has no type: snow pellets near freezing, small hail when warm
+  assert.deepEqual(parseMetarWeather('-SHGS').types, []);
+
+  // Joplin (KJLN), May 22, 2011, as the EF5 tornado passed: heavy rain with small hail at 63–66 °F.
+  const csv = [
+    'station,valid,tmpf,dwpf,relh,sknt,gust,vsby,wxcodes,alti,mslp,p01i,skyc1,skyc2,skyc3',
+    'JLN,2011-05-22 22:11,78.80,null,70,3,14,6.00,-TSRA,29.66,null,0.0001,FEW,null,null',
+    'JLN,2011-05-22 22:47,66.20,null,100,34,47,0.75,TSRAGS BR SQ,29.71,null,0.51,SCT,BKN,OVC',
+    'JLN,2011-05-22 22:53,63.00,null,100,21,40,0.50,+TSRAGS FG,29.68,null,0.88,BKN,BKN,OVC',
+  ].join('\n');
+  const h = parsePastObs(csv).get(Date.parse('2011-05-22T22:00:00Z'));
+  assert.deepEqual(h.types, ['rain']);
+  assert.deepEqual(h.gaugeTypes, ['rain']);
+  const c = { tempF: 63, precipRateIn: h.precipIn, precipTypes: h.gaugeTypes, precipFrozenCapIn: 0.4, gustMph: 54, windMph: 24, thunderPct: 100 };
+  const r = computeImpact(c);
+  const pts = (k) => r.factors.find((f) => f.key === k).points;
+  assert.ok(Math.abs(pts('precip') - 18 * 0.88 / 0.3) < 1e-9, '0.88 in/hr of rain, not snow');
+  assert.equal(pts('blowingSnow'), 0, 'no blowing snow in May');
+
+  // the same small hail at 30 °F is snow pellets
+  const cold = computeImpact({ tempF: 30, precipRateIn: 0.05, precipTypes: parseMetarWeather('GS').types });
+  assert.equal(cold.factors.find((f) => f.key === 'precip').precipType, 'snow');
+});
+
+test('right now: a station reporting small hail is scored by temperature too', async () => {
+  const { parseObservation } = await import('../js/data.js');
+  const obs = (tempC, weather) => parseObservation({ properties: {
+    timestamp: '2011-05-22T22:53:00Z', temperature: { value: tempC, unitCode: 'wmoUnit:degC' },
+    presentWeather: weather.map(([word, intensity, raw]) => ({ weather: word, intensity, rawString: raw })),
+  } });
+  const warm = obs(17, [['small_hail', 'heavy', '+GS']]);
+  assert.deepEqual(warm.precipTypes, [], 'no type: the temperature decides (rain at 63 °F)');
+  assert.equal(warm.hail, 'small');
+  const storm = obs(17, [['thunderstorms', null, 'TS'], ['rain', 'heavy', '+RA'], ['small_hail', 'heavy', 'GS']]);
+  assert.deepEqual(storm.precipTypes, ['rain'], 'rain in the same report sets the type');
+});
