@@ -85,6 +85,11 @@
       </div>
       <div id="chart" class="chart"></div>
       <div id="chart-tip" class="chart-tip" role="tooltip" hidden></div>
+      <ul id="range-key" class="range-key" aria-label="Forecast uncertainty" hidden>
+        <li><span class="k k-low"></span>Likely low</li>
+        <li><span class="k k-maybe"></span>May not reach</li>
+        <li><span class="k k-above"></span>Could go higher</li>
+      </ul>
       <div id="days" class="days" aria-label="Daily peaks: tap a day to see why"></div>
       <div id="day-detail" class="day-detail" hidden></div>
       <p id="outlook-note" class="note" hidden></p>
@@ -186,6 +191,11 @@
       <div id="fs-chart" class="chart fs-chart"></div>
       <div class="fs-side">
         <div id="fs-readout" class="chart-readout" aria-live="polite"></div>
+        <ul id="fs-range-key" class="range-key" aria-label="Forecast uncertainty" hidden>
+          <li><span class="k k-low"></span>Likely low</li>
+          <li><span class="k k-maybe"></span>May not reach</li>
+          <li><span class="k k-above"></span>Could go higher</li>
+        </ul>
         <ul id="fs-legend" class="legend fs-legend" aria-label="Bands"></ul>
       </div>
     </div>

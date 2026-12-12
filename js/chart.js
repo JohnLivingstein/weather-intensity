@@ -118,22 +118,35 @@ export function renderChart(host, tip, items, opts = {}) {
     }
   });
 
-  // Uncertainty band: where the forecast runs say the score is likely to land.
-  let band = '', top = '';
-  const flush = (pts) => {
-    if (pts.length < 2) return;
-    band += `M${pts.map((p) => `${p.x.toFixed(1)},${y(p.hi).toFixed(1)}`).join('L')}L${[...pts].reverse().map((p) => `${p.x.toFixed(1)},${y(p.lo).toFixed(1)}`).join('L')}Z`;
-    top += `M${pts.map((p) => `${p.x.toFixed(1)},${y(p.hi).toFixed(1)}`).join('L')}`;
-  };
-  let run = [];
+  // Uncertainty, read bottom to top on every column: solid colour up to the
+  // likely low, faded colour from there to the score, grey from the score up to
+  // the likely high. A cased line marks the low, so it stands out on any colour.
+  let maybe = '', above = '', low = '', high = '', prev = -2;
   items.forEach((d, i) => {
-    if (d.lo == null || d.hi == null) { flush(run); run = []; return; }
-    run.push({ x: xOf(i) + slot / 2, lo: d.lo, hi: d.hi });
+    if (d.lo == null || d.hi == null) return;
+    const x = dense ? xOf(i) : xOf(i) + (slot - bw) / 2;
+    const w = dense ? slot + (i < n - 1 ? 0.6 : 0) : bw;
+    const yTop = Math.min(base - 1.5, y(d.score));
+    const yLo = Math.min(base - 1, y(d.lo)), yHi = y(d.hi);
+    const box = (y1, y2, r = 0) => (r > 0.5
+      ? `M${x.toFixed(2)},${y2.toFixed(2)}V${(y1 + r).toFixed(2)}q0,${-r.toFixed(2)} ${r.toFixed(2)},${-r.toFixed(2)}h${(w - 2 * r).toFixed(2)}q${r.toFixed(2)},0 ${r.toFixed(2)},${r.toFixed(2)}V${y2.toFixed(2)}Z`
+      : `M${x.toFixed(2)},${y1.toFixed(2)}h${w.toFixed(2)}V${y2.toFixed(2)}h${-w.toFixed(2)}Z`);
+    if (yLo > yTop) maybe += box(yTop, yLo, dense ? 0 : Math.min(4, bw / 2, yLo - yTop));
+    if (yHi < yTop) above += box(yHi, yTop);
+    // a week: one continuous stepped line; zoomed in: a cap on each bar
+    const join = dense && prev === i - 1;
+    low += join ? `V${yLo.toFixed(2)}h${slot.toFixed(2)}` : `M${x.toFixed(2)},${yLo.toFixed(2)}h${(dense ? slot : w).toFixed(2)}`;
+    high += join ? `V${yHi.toFixed(2)}h${slot.toFixed(2)}` : `M${x.toFixed(2)},${yHi.toFixed(2)}h${(dense ? slot : w).toFixed(2)}`;
+    prev = i;
   });
-  flush(run);
-  if (band) {
-    svg.append(el('path', { class: 'range-band', d: band }));
-    svg.append(el('path', { class: 'range-top', d: top }));
+  if (low) {
+    svg.append(
+      el('path', { class: 'range-above', d: above }),
+      el('path', { class: 'range-maybe', d: maybe }),
+      el('path', { class: 'range-high', d: high }),
+      el('path', { class: 'range-low-case', d: low }),
+      el('path', { class: 'range-low', d: low }),
+    );
   }
 
   // Zoomed in (≤ 48 h): hour labels, with the day's name where a new day starts.
@@ -172,7 +185,10 @@ export function renderChart(host, tip, items, opts = {}) {
   // Crosshair, marker and tooltip.
   const cross = el('line', { class: 'crosshair', y1: m.t, y2: base, visibility: 'hidden' });
   const dot = el('circle', { class: 'cross-dot', r: 5, visibility: 'hidden' });
-  svg.append(cross, dot);
+  // On the picked hour: a bracket from the likely low to the likely high.
+  const bracketCase = el('path', { class: 'bracket-case', visibility: 'hidden' });
+  const bracket = el('path', { class: 'bracket', visibility: 'hidden' });
+  svg.append(cross, bracketCase, bracket, dot);
   let current = -1;
 
   const show = (i) => {
@@ -183,6 +199,11 @@ export function renderChart(host, tip, items, opts = {}) {
     cross.setAttribute('x1', cx); cross.setAttribute('x2', cx); cross.setAttribute('visibility', 'visible');
     dot.setAttribute('cx', cx); dot.setAttribute('cy', y(d.score)); dot.setAttribute('visibility', 'visible');
     dot.setAttribute('class', `cross-dot band-${d.bandKey}`);
+    const ranged = d.lo != null && d.hi != null;
+    for (const b of [bracketCase, bracket]) {
+      if (ranged) b.setAttribute('d', `M${cx - 6},${y(d.hi)}h12M${cx},${y(d.hi)}V${y(d.lo)}M${cx - 6},${y(d.lo)}h12`);
+      b.setAttribute('visibility', ranged ? 'visible' : 'hidden');
+    }
 
     tip.textContent = '';
     tip.className = `${fixedTip ? 'chart-readout' : 'chart-tip'} band-${d.bandKey}`;
@@ -192,11 +213,15 @@ export function renderChart(host, tip, items, opts = {}) {
     const side = fixedTip ? document.createElement('div') : tip;
     if (fixedTip) { main.className = 'ro-main'; side.className = 'ro-factors'; tip.append(main, side); }
     const line = (parent, cls, text) => { const e = document.createElement('div'); e.className = cls; e.textContent = text; parent.append(e); return e; };
-    line(main, 'tip-val', `${Math.floor(d.score)}`);
+    const val = line(main, 'tip-val', `${Math.floor(d.score)}`);
+    if (fixedTip) { // the hour sits beside the number, so it is never cut off
+      const when = document.createElement('span'); when.className = 'ro-when'; when.textContent = ` ${d.longLabel}`;
+      val.append(when);
+    }
     const head = document.createElement('div');
     const key = document.createElement('span');
     key.className = 'tip-key';
-    head.append(key, document.createTextNode(`${d.bandLabel} · ${d.longLabel}`));
+    head.append(key, document.createTextNode(fixedTip ? d.bandLabel : `${d.bandLabel} · ${d.longLabel}`));
     main.append(head);
     if (d.lo != null && d.hi != null) line(main, 'tip-sub', `Likely ${Math.floor(d.lo)}–${Math.floor(d.hi)}`);
     if (d.floor) line(main, 'tip-sub', `Raised by ${d.floor.event}`);
@@ -219,8 +244,7 @@ export function renderChart(host, tip, items, opts = {}) {
   const hide = () => {
     current = -1;
     if (fixedTip) setPlaceholder(); else tip.hidden = true;
-    cross.setAttribute('visibility', 'hidden');
-    dot.setAttribute('visibility', 'hidden');
+    for (const e of [cross, dot, bracket, bracketCase]) e.setAttribute('visibility', 'hidden');
   };
 
   const indexAt = (clientX) => {

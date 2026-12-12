@@ -530,7 +530,9 @@ function renderAlerts(r) {
 
 let lastChartItems = null;
 let chartApi = null;
+const hasRange = (items) => items.some((d) => d.lo != null && d.hi != null);
 function drawChart(items) {
+  $('range-key').hidden = !hasRange(items);
   chartApi = renderChart($('chart'), $('chart-tip'), items);
 }
 
@@ -760,6 +762,7 @@ function fsSet(data, start, end, focus = null) {
 
 function renderFullscreen() {
   if (!fsOpen || !state.report) return;
+  $('fs-range-key').hidden = fsMode === 'history' || !hasRange(lastChartItems || []); // past days have no forecast range
   if (fsMode === 'history') renderFsHistory(); else renderFsOutlook();
 }
 
