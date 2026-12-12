@@ -435,6 +435,25 @@ body.fs-open { overflow: hidden; }
 .day-detail .day-hours { height: 150px; margin: 6px 0 4px; }
 .lookup-note { font-size: 13px; color: var(--text-3); margin: 6px 0 0; }
 #lookup-result { margin-bottom: 12px; }
+
+/* At your place: what you saw on a past day */
+.mine { margin-top: 18px; padding-top: 12px; border-top: 1px solid var(--hair); }
+.mine p { font-size: 14px; margin: 4px 0 8px; }
+.mine-actions { display: flex; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
+.text-btn.subtle { background: transparent; color: var(--text-2); }
+.text-btn:disabled { opacity: .5; cursor: default; }
+.mine-form { margin-top: 6px; }
+.mine-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 6px 0; font-size: 14px; }
+.mine-label { color: var(--text-2); flex: 1 1 auto; }
+.mine-in { display: flex; align-items: center; gap: 6px; flex: none; }
+.mine-in .unit { color: var(--text-3); min-width: 2.2em; }
+.mine input[type="number"], .mine select {
+  min-height: 40px; padding: 0 10px; font: inherit; font-size: 16px; /* 16px: no iPhone auto-zoom */
+  color: var(--text); background: var(--surface-2); border: 1px solid var(--hair); border-radius: 10px;
+}
+.mine input[type="number"] { width: 6.5em; }
+.mine-status:empty { display: none; }
+.mine-status { color: var(--text-2); }
 .day-alerts { margin: 4px 0; font-size: 14px; color: var(--text); }
 .day-alerts strong { color: var(--text); }
 .alert-effect { font-size: 13px; color: var(--text-2); }

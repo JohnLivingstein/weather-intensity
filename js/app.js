@@ -1,6 +1,6 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
-import { buildReport, scoreDays } from './report.js';
+import { buildReport, scoreDays, MINE_FIELDS, cleanMine, describeMine } from './report.js';
 import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
 import { explainImpactFactor, explainAnomalyFactor, explainDayAverage, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart, renderRangeChart } from './chart.js';
@@ -87,6 +87,7 @@ async function refresh() {
     });
     const usable = snap.grid || snap.obs || snap.om;
     if (!usable) throw new Error(Object.values(snap.errors)[0] || 'no weather source answered');
+    snap.mine = readMine(pos.lat, pos.lon); // what you entered for your place counts in rebuilt days
     const report = buildReport(snap, Date.now());
     report.location.source = pos.source;
     report.location.accuracy = pos.accuracy ?? null;
@@ -95,6 +96,7 @@ async function refresh() {
     state.live = true;
     state.lastRefresh = Date.now();
     if (pastDays > 3) markBackfill(pos.lat, pos.lon);
+    if (pastDays >= redoDays(pos.lat, pos.lon)) localStorage.removeItem(redoKey(pos.lat, pos.lon));
     // History is saved separately (see mergeHistory), so the saved copy of the report leaves it out.
     try { localStorage.setItem(LS_REPORT, JSON.stringify({ ...report, history: [] })); } catch { /* full */ }
     render(report, { live: true });
@@ -1024,6 +1026,9 @@ const HISTORY_REV = 14; // 2: station measurements + past alerts; 3: weather-onl
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
+  return Math.max(historyDaysNeeded(lat, lon), Math.min(92, redoDays(lat, lon)));
+}
+function historyDaysNeeded(lat, lon) {
   // Days saved before the current way of rebuilding history get rebuilt once (the last 92 days).
   if (Number(localStorage.getItem(historyRevKey(lat, lon)) || 1) < HISTORY_REV) return 92;
   const saved = readSavedHistory(lat, lon);
@@ -1033,6 +1038,20 @@ function pastDaysNeeded(lat, lon) {
   const last = Number(localStorage.getItem(backfillKey(lat, lon)) || 0);
   return Date.now() - last < 12 * HOUR ? 3 : 92;
 }
+
+/* What you entered for your place, by day: { 'YYYY-MM-DD': { hour, hailIn, gustMph, … } } (see MINE_FIELDS). */
+const mineKey = (lat, lon) => `wi-mine-v1:${lat.toFixed(1)},${lon.toFixed(1)}`;
+function readMine(lat, lon) {
+  try { return JSON.parse(localStorage.getItem(mineKey(lat, lon)) || '{}'); } catch { return {}; }
+}
+function writeMine(lat, lon, day, entry) {
+  const all = readMine(lat, lon);
+  if (entry) all[day] = entry; else delete all[day];
+  localStorage.setItem(mineKey(lat, lon), JSON.stringify(all));
+}
+// After an entry changes a recent day, the next refresh rebuilds history back this many days.
+const redoKey = (lat, lon) => `wi-history-redo:${lat.toFixed(1)},${lon.toFixed(1)}`;
+const redoDays = (lat, lon) => Number(localStorage.getItem(redoKey(lat, lon)) || 0);
 function markBackfill(lat, lon) {
   try {
     localStorage.setItem(backfillKey(lat, lon), String(Date.now()));
@@ -1051,6 +1070,7 @@ function slimDay(d) {
     avg: d.avg != null ? round1(d.avg) : undefined,
     alerts: d.alerts?.length ? d.alerts : undefined,
     reports: d.reports?.length ? d.reports : undefined,
+    mine: d.mine || undefined,
     hourlyS: d.hourly?.length
       ? { t0: d.hourly[0].t, s: d.hourly.map((x) => x.s), ...(d.hourly.some((x) => x.f) ? { f: d.hourly.map((x) => x.f || null) } : {}) }
       : d.hourlyS,
@@ -1212,7 +1232,122 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
       h('div', { class: 'row-top' }, h('span', { class: 'row-name' }, f.label), h('span', { class: 'row-pts' }, fmt(f.points, 1)))))));
     panel.append(h('p', { class: 'note' }, `Days older than the newest ${HISTORY_FULL_DAYS} keep only their top factors, to leave room for years of history.`));
   }
+  const mine = mineSection(d, tz, panel);
+  if (mine) panel.append(mine);
   panel.hidden = false;
+}
+
+/* ------------------------------------------------------------------ */
+/* At your place: what you saw on a past day                           */
+/* ------------------------------------------------------------------ */
+const hourName = (hr) => timeFmt(Date.UTC(2000, 0, 1, hr), 'UTC', { hour: 'numeric' });
+
+function todayKeyIn(tz) {
+  const p = localParts(Date.now(), tz);
+  return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
+}
+function daysAgo(day, tz) {
+  const [y, m, d] = todayKeyIn(tz).split('-').map(Number), [y2, m2, d2] = day.split('-').map(Number);
+  return Math.round((Date.UTC(y, m - 1, d) - Date.UTC(y2, m2 - 1, d2)) / 86400e3);
+}
+
+/**
+ * The "At your place" part of a past day's panel: what you entered (if any)
+ * and a small form to add, change or remove it. Saving rescores the day.
+ */
+function mineSection(d, tz, panel) {
+  const r = state.report;
+  if (!r || !d.day || d.day >= todayKeyIn(tz)) return null;
+  const { lat, lon } = r.location;
+  const saved = readMine(lat, lon)[d.day] || null;
+  const counted = d.entry.mine;
+  const box = h('section', { class: 'mine' }, h('h3', {}, 'At your place'));
+  if (saved) {
+    box.append(h('p', {}, h('strong', {}, 'You entered: '), `${describeMine(saved)}, ${hourName(saved.hour)}–${hourName((saved.hour + 1) % 24)}. `,
+      counted ? 'The score uses it: for that hour, each thing you entered replaces what the station, the model, warnings and hail reports said about it.'
+        : 'It isn\'t in this score yet; it will be once the day is rescored (that needs a connection).'));
+  } else {
+    box.append(h('p', { class: 'muted' }, 'Saw something the station and storm reports missed, like bigger hail or a stronger gust? Enter it and the day is rescored with it.'));
+  }
+  const status = h('p', { class: 'mine-status', role: 'status' });
+  const open = h('button', { type: 'button', class: 'text-btn' }, saved ? 'Change' : 'Add what happened at your place');
+  const remove = saved ? h('button', { type: 'button', class: 'text-btn subtle' }, 'Remove') : null;
+
+  const defHour = saved?.hour ?? localParts(d.entry.peak.t, tz).h;
+  const hourSel = h('select', { name: 'hour' }, Array.from({ length: 24 }, (_, i) => {
+    const o = h('option', { value: String(i) }, `${hourName(i)}–${hourName((i + 1) % 24)}`);
+    if (i === defHour) o.selected = true;
+    return o;
+  }));
+  const inputs = {};
+  const rows = MINE_FIELDS.map((f) => {
+    inputs[f.key] = h('input', { type: 'number', inputmode: 'decimal', min: '0', max: String(f.max), step: 'any', name: f.key, placeholder: '—' });
+    if (saved?.[f.key] != null) inputs[f.key].value = String(saved[f.key]);
+    return h('label', { class: 'mine-row' }, h('span', { class: 'mine-label' }, f.label), h('span', { class: 'mine-in' }, inputs[f.key], h('span', { class: 'unit' }, f.unit)));
+  });
+  const form = h('form', { class: 'mine-form', hidden: true },
+    h('label', { class: 'mine-row' }, h('span', { class: 'mine-label' }, 'When (the worst hour)'), hourSel),
+    ...rows,
+    h('p', { class: 'note' }, 'Leave a box empty to keep what the station, the archive, warnings and reports say. 0 counts: 0 in of hail means none fell here.'),
+    h('div', { class: 'mine-actions' },
+      h('button', { type: 'submit', class: 'text-btn' }, 'Save and rescore'),
+      h('button', { type: 'button', class: 'text-btn subtle', 'data-cancel': '1' }, 'Cancel')));
+  open.addEventListener('click', () => { form.hidden = false; open.hidden = true; if (remove) remove.hidden = true; });
+  form.querySelector('[data-cancel]').addEventListener('click', () => { form.hidden = true; open.hidden = false; if (remove) remove.hidden = false; status.textContent = ''; });
+  form.addEventListener('submit', async (ev) => {
+    ev.preventDefault();
+    const raw = { hour: hourSel.value };
+    for (const f of MINE_FIELDS) {
+      const v = inputs[f.key].value.trim();
+      if (v !== '' && !(Number(v) >= 0 && Number(v) <= f.max)) { status.textContent = `${f.label} must be between 0 and ${f.max} ${f.unit}.`; return; }
+      raw[f.key] = v;
+    }
+    const entry = cleanMine(raw);
+    if (!entry) { status.textContent = 'Fill in at least one box (0 counts).'; return; }
+    writeMine(lat, lon, d.day, entry);
+    await rescoreDay(d.day, panel, status, form);
+  });
+  if (remove) remove.addEventListener('click', async () => {
+    writeMine(lat, lon, d.day, null);
+    await rescoreDay(d.day, panel, status, box);
+  });
+  box.append(h('div', { class: 'mine-actions' }, open, remove), form, status);
+  return box;
+}
+
+/**
+ * Score a past day again after its entry changed, then show it where it was
+ * open. Recent days (up to 92 days back) are rebuilt by a refresh, as history
+ * is; older ones come from the archive, as a looked-up day does.
+ */
+async function rescoreDay(day, panel, status, busyEl) {
+  const r = state.report;
+  const { lat, lon, timeZone: tz } = r.location;
+  busyEl.querySelectorAll('button, input, select').forEach((x) => { x.disabled = true; });
+  status.textContent = 'Rescoring this day with what you entered…';
+  try {
+    saveLookup(r, day, null);
+    const ago = daysAgo(day, tz);
+    if (ago <= 92) {
+      localStorage.setItem(redoKey(lat, lon), String(Math.max(ago + 1, redoDays(lat, lon))));
+      while (state.loading) await new Promise((res) => setTimeout(res, 300));
+      await refresh();
+      if (redoDays(lat, lon)) throw new Error(navigator.onLine === false ? 'you are offline' : 'the weather services didn\'t answer');
+    } else {
+      const entry = await scoreArchiveDay(day);
+      if (!entry) throw new Error('the archive has no data for that day');
+      saveLookup(state.report, day, entry);
+      if (historyAll.some((x) => x.day === day)) {
+        mergeHistory({ location: state.report.location, history: [entry] });
+        historyMergedFor = null;
+        renderHistory(state.report);
+      }
+    }
+    if (panel.id === 'lookup-result') await lookUpDay(day); // the history panel redraws itself
+  } catch (err) {
+    busyEl.querySelectorAll('button, input, select').forEach((x) => { x.disabled = false; });
+    status.textContent = `Saved on this phone, but the day couldn't be rescored yet (${err.message}). Try again when you're online.`;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -1267,46 +1402,68 @@ async function lookUpDay(day) {
   const show = (entry) => {
     renderDayRecord($('lookup-result'), historyItem(entry, tz), tz, { note: entry.note || 'Rebuilt from the ERA5 weather archive.' });
   };
-  let cache = {};
-  try { cache = JSON.parse(localStorage.getItem(lookupKey(r.location.lat, r.location.lon)) || '{}'); } catch { /* ignore */ }
+  const cache = readLookups(r);
   if (cache[day]) { show(cache[day]); return; }
 
   lookupMessage(`Looking up ${timeFmt(Date.parse(`${day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}…`);
   try {
-    const stationId = r.location.nearestStation || r.location.station?.id || null;
-    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, state: r.location.state, aqPrefixes: r.location.aqPrefixes || [], getJSON: makeGetJSON() });
-    const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
-      : key === 'airQuality' ? 'No air-quality record for that date (AirNow monitors from late 2018; the air-quality model from about 2022).'
-        : key === 'uv' ? 'No UV record for that date (records start around 2022).'
-        : 'No record for this hour.');
-    const entry = scoreDays(snap, snap.timeZone || tz, snap.om.times[0], snap.om.times[snap.om.times.length - 1] + HOUR, { reason })
-      .find((x) => x.day === day);
+    const entry = await scoreArchiveDay(day);
     if (!entry) {
       lookupMessage('No archive data for that day yet. The archive runs about 5 days behind; recent days appear in your history instead.');
       return;
     }
-    for (const f of entry.peak.factors) if (f.source) f.source = f.source.replaceAll('Open-Meteo model', 'ERA5 weather archive');
-    const parts = [];
-    parts.push(entry.measuredHours
-      ? `Measured at station ${stationId} for ${entry.measuredHours} of ${entry.hours} hours; the ERA5 weather archive fills in the rest.`
-      : `No station measurements${snap.errors.pastObs ? ` (${snap.errors.pastObs})` : ' for that date'}; rebuilt from the ERA5 weather archive (a model of past weather, which can miss small storms).`);
-    parts.push(snap.pastAlerts ? 'NWS alerts and storm reports from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
-    if (!snap.stormReports) parts.push(`Storm reports unavailable${snap.errors.stormReports ? ` (${snap.errors.stormReports})` : ''}.`);
-    const aqDay = snap.aqDaily?.get(day);
-    if (aqDay) parts.push(`Air quality measured by AirNow monitors: the day's AQI was ${aqDay.aqi} at ${aqDay.site}, ${Math.round(aqDay.distanceMi)} mi (${aqDay.pollutant}).`);
-    else {
-      const why = snap.aqDaily ? 'No AirNow monitor reported within 50 mi that day' : 'No AirNow record for that date (they start in late 2018)';
-      parts.push(snap.errors.aq ? `${why}, and no air-quality model record either.` : `${why}, so air quality is the model's, which can badly undersell wildfire smoke.`);
-    }
-    entry.note = parts.join(' ');
-    cache[day] = entry;
-    const keys = Object.keys(cache);
-    for (const k of keys.slice(0, Math.max(0, keys.length - LOOKUP_CACHE_MAX))) delete cache[k];
-    try { localStorage.setItem(lookupKey(r.location.lat, r.location.lon), JSON.stringify(cache)); } catch { /* full: still show it */ }
+    saveLookup(r, day, entry);
     show(entry);
   } catch (err) {
     lookupMessage(navigator.onLine === false ? 'You are offline. Looking up a day that isn\'t saved needs a connection.' : `Couldn't look that day up: ${err.message}`);
   }
+}
+
+function readLookups(r) {
+  try { return JSON.parse(localStorage.getItem(lookupKey(r.location.lat, r.location.lon)) || '{}'); } catch { return {}; }
+}
+/** Keep a looked-up day (or drop it, with entry null), at most LOOKUP_CACHE_MAX days. */
+function saveLookup(r, day, entry) {
+  const cache = readLookups(r);
+  if (entry) cache[day] = entry; else delete cache[day];
+  const keys = Object.keys(cache);
+  for (const k of keys.slice(0, Math.max(0, keys.length - LOOKUP_CACHE_MAX))) delete cache[k];
+  try { localStorage.setItem(lookupKey(r.location.lat, r.location.lon), JSON.stringify(cache)); } catch { /* full: still show it */ }
+}
+
+/**
+ * One past day from the ERA5 archive, station records, past alerts and storm
+ * reports, scored with the same formula and with what you entered for it.
+ * Null when the archive has no data for the day yet.
+ */
+async function scoreArchiveDay(day) {
+  const r = state.report;
+  const tz = r.location.timeZone;
+  const stationId = r.location.nearestStation || r.location.station?.id || null;
+  const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, state: r.location.state, aqPrefixes: r.location.aqPrefixes || [], getJSON: makeGetJSON() });
+  snap.mine = readMine(r.location.lat, r.location.lon);
+  const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
+    : key === 'airQuality' ? 'No air-quality record for that date (AirNow monitors from late 2018; the air-quality model from about 2022).'
+      : key === 'uv' ? 'No UV record for that date (records start around 2022).'
+      : 'No record for this hour.');
+  const entry = scoreDays(snap, snap.timeZone || tz, snap.om.times[0], snap.om.times[snap.om.times.length - 1] + HOUR, { reason })
+    .find((x) => x.day === day);
+  if (!entry) return null;
+  for (const f of entry.peak.factors) if (f.source) f.source = f.source.replaceAll('Open-Meteo model', 'ERA5 weather archive');
+  const parts = [];
+  parts.push(entry.measuredHours
+    ? `Measured at station ${stationId} for ${entry.measuredHours} of ${entry.hours} hours; the ERA5 weather archive fills in the rest.`
+    : `No station measurements${snap.errors.pastObs ? ` (${snap.errors.pastObs})` : ' for that date'}; rebuilt from the ERA5 weather archive (a model of past weather, which can miss small storms).`);
+  parts.push(snap.pastAlerts ? 'NWS alerts and storm reports from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
+  if (!snap.stormReports) parts.push(`Storm reports unavailable${snap.errors.stormReports ? ` (${snap.errors.stormReports})` : ''}.`);
+  const aqDay = snap.aqDaily?.get(day);
+  if (aqDay) parts.push(`Air quality measured by AirNow monitors: the day's AQI was ${aqDay.aqi} at ${aqDay.site}, ${Math.round(aqDay.distanceMi)} mi (${aqDay.pollutant}).`);
+  else {
+    const why = snap.aqDaily ? 'No AirNow monitor reported within 50 mi that day' : 'No AirNow record for that date (they start in late 2018)';
+    parts.push(snap.errors.aq ? `${why}, and no air-quality model record either.` : `${why}, so air quality is the model's, which can badly undersell wildfire smoke.`);
+  }
+  entry.note = parts.join(' ');
+  return entry;
 }
 
 function wireLookup() {
