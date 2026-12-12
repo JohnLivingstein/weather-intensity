@@ -542,7 +542,7 @@ function renderOutlook(r) {
       longLabel: timeFmt(x.t, tz, { weekday: 'short', hour: 'numeric' }), isNow: false, t: x.t,
       day: dayKey(x.t), dayLabel: timeFmt(x.t, tz, { weekday: 'short' }),
       hourLabel: timeFmt(x.t, tz, { hour: 'numeric' }).replace(/\s?([AP])M/i, (_, a) => a.toLowerCase()),
-      score: x.score, bandKey: band.key, bandLabel: band.label, floor: x.floor, top: x.top || [], missing: x.missing || [],
+      score: x.score, bandKey: band.key, bandLabel: band.label, floor: x.floor, top: x.top || [], missing: x.missing || [], estimated: x.estimated || [],
       lo: x.lo, hi: x.hi,
     };
   })];
@@ -946,13 +946,18 @@ function renderOutlookNote(items, tz) {
   const last = items.length - 1;
   const parts = [];
   for (const f of IMPACT_FACTORS) {
-    if (!items[last].missing?.includes(f.key)) continue;
+    // An estimated hour (visibility from the precipitation rate) is not a forecast
+    // either, so it doesn't end the run: the note names where the forecast stops.
+    const gap = (it) => it.missing?.includes(f.key) || it.estimated?.includes(f.key);
+    if (!gap(items[last])) continue;
     let i = last; // start of the run of hours, ending the week, where this factor has no forecast
-    while (i > 1 && items[i - 1].missing?.includes(f.key)) i--;
+    while (i > 1 && gap(items[i - 1])) i--;
+    if (!items.slice(i).some((it) => it.missing?.includes(f.key))) continue;
     parts.push({ i, text: `${lowerFirst(f.label.replace(/ \(.*\)$/, ''))} after ${timeFmt(items[i].t, tz, { weekday: 'short', hour: 'numeric' })}` });
   }
   parts.sort((a, b) => a.i - b.i);
-  note.textContent = parts.length ? `Not forecast this far ahead, so counted as 0: ${parts.map((p) => p.text).join('; ')}.` : '';
+  note.textContent = parts.length ? `Not forecast this far ahead, so counted as 0: ${parts.map((p) => p.text).join('; ')}.`
+    + (parts.some((p) => /^visibility/.test(p.text)) ? ' Visibility is estimated from the rate whenever rain or snow is falling.' : '') : '';
   note.hidden = !parts.length;
 }
 
@@ -987,7 +992,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 10; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports
+const HISTORY_REV = 11; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1171,7 +1176,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v11:${lat.toFixed(1)},${lon.toFixed(1)}`; // v11: hail once, damage-threat minimums, 5-mile tornado/hail reports
+const lookupKey = (lat, lon) => `wi-lookup-v12:${lat.toFixed(1)},${lon.toFixed(1)}`; // v12: snow/ice from the last 12 h, smoke, estimated visibility
 
 function lookupMessage(text) {
   const panel = $('lookup-result');

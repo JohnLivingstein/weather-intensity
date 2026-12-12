@@ -544,3 +544,14 @@ test('the Anomaly uses rarity for rain and snow when the normals have it, else t
   const old = computeAnomaly({ ...now, precip12hIn: 0.6 }, { ...base, precip12hIn: { mean: 0.04, std: 0.1, n: 1350 } }).factors.find((f) => f.key === 'precip12hIn');
   assert.ok(!old.rarity && Math.abs(old.z - 5.6) < 1e-9, 'normals cached before version 27 still work');
 });
+
+test('wildfire smoke: air quality at the EPA\'s Unhealthy categories counts like an alert', async () => {
+  const { weatherFloor } = await import('../js/scoring.js');
+  assert.equal(weatherFloor({ ...CALM, aqi: 150 }).floor, 0);
+  assert.equal(weatherFloor({ ...CALM, aqi: 151 }).event, 'EPA Unhealthy–level air quality');
+  assert.equal(weatherFloor({ ...CALM, aqi: 151 }).floor, 40);
+  assert.equal(weatherFloor({ ...CALM, aqi: 201 }).floor, 75);
+  assert.equal(weatherFloor({ ...CALM, aqi: 301 }).floor, 90);
+  const smoke = computeImpact({ ...CALM, aqi: 165, visibilityMi: 0.75 });
+  assert.ok(smoke.raw < 15 && smoke.score >= 40, `smoke day: ${smoke.raw} weather → ${smoke.score}`);
+});

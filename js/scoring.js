@@ -256,7 +256,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'ice', label: 'Ice accretion (12 h)', weight: 3, unit: 'in',
+    key: 'ice', label: 'Ice accretion (last 12 h)', weight: 3, unit: 'in',
     inputs: ['ice12hIn'],
     measure(c) {
       if (c.ice12hIn == null) return null;
@@ -264,7 +264,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'snow', label: 'New snow (12 h)', weight: 2, unit: 'in',
+    key: 'snow', label: 'New snow (last 12 h)', weight: 2, unit: 'in',
     inputs: ['snow12hIn'],
     measure(c) {
       if (c.snow12hIn == null) return null;
@@ -587,7 +587,11 @@ export const WEATHER_CRITERIA = [
   [(c) => (c.hailIn ?? 0) >= 1.75 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 70), 'Severe Thunderstorm Warning–level storm (considerable damage)', DAMAGE_FLOORS.considerable],
   [(c) => (c.hailIn ?? 0) >= 1 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 58), 'Severe Thunderstorm Warning–level storm', ALERT_FLOORS.warning],
   [(c) => snowingNow(c) && c.visibilityMi != null && c.visibilityMi <= 0.25 && (c.gustMph ?? 0) >= 35, 'Blizzard Warning–level snow and wind', ALERT_FLOORS.warning],
+  // Air quality by the EPA's categories (wildfire smoke): Unhealthy 151+, Very Unhealthy 201+, Hazardous 301+.
+  [(c) => (c.aqi ?? 0) >= 301, 'EPA Hazardous–level air quality', ALERT_FLOORS.extreme],
+  [(c) => (c.aqi ?? 0) >= 201, 'EPA Very Unhealthy–level air quality', ALERT_FLOORS.warning],
   [(c) => (c.gustMph ?? 0) >= 46 || (c.windMph ?? 0) >= 31, 'Wind Advisory–level wind', ALERT_FLOORS.advisory],
+  [(c) => (c.aqi ?? 0) >= 151, 'EPA Unhealthy–level air quality', ALERT_FLOORS.advisory],
   [(c) => c.feelsLikeF != null && c.feelsLikeF <= -15, 'Cold Weather Advisory–level wind chill', ALERT_FLOORS.advisory],
   [(c) => c.feelsLikeF != null && c.feelsLikeF >= 100, 'Heat Advisory–level heat', ALERT_FLOORS.advisory],
   [(c) => c.visibilityMi != null && c.visibilityMi <= 0.25, 'Dense Fog Advisory–level visibility', ALERT_FLOORS.advisory],

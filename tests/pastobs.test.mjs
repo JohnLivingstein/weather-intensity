@@ -225,3 +225,69 @@ test('past storm-based warnings only count when their polygon covered the point'
   const failing = async (url) => { if (url.includes('sbw_by_point')) throw new Error('down'); return { events }; };
   assert.equal((await loadPastAlerts({ lat: 43.7, lon: -83.4, startDay: '2004-01-01', endDay: '2021-12-31', getJSON: failing })).length, 4);
 });
+
+/* ---------------- Version 28: "now", accumulation windows, visibility ---------------- */
+
+const H28 = 3600e3;
+function omSeries28(t, over = {}) {
+  const times = []; for (let k = -40; k <= 40; k++) times.push(Math.floor(t / H28) * H28 + k * H28);
+  const s = (v) => times.map(() => v);
+  return { times, index: new Map(times.map((x, i) => [x, i])), temperature_2m: s(28), relative_humidity_2m: s(85), dew_point_2m: s(24),
+    wind_speed_10m: s(12), wind_gusts_10m: s(20), precipitation: s(0), snowfall: s(0), visibility: s(10), cloud_cover: s(100),
+    pressure_msl: s(1010), weather_code: s(3), ...Object.fromEntries(Object.entries(over).map(([k, f]) => [k, times.map(f)])) };
+}
+const freshObs = (now, over = {}) => ({ time: now - 10 * 60e3, tempF: 28, dewPointF: 24, rh: 85, windMph: 10, gustMph: null, visibilityMi: 10,
+  precipLastHourIn: 0, precipTypes: [], impliedRateIn: 0, precipIntensity: null, thunder: false, hail: null, text: 'Cloudy', ...over });
+
+test('now: a fresh station report saying nothing is falling, with no gusts, overrides the forecast', async () => {
+  const { currentConditions } = await import('../js/report.js');
+  const now = Date.parse('2026-12-14T18:10:00Z');
+  const om = omSeries28(now, { precipitation: () => 0.08, wind_gusts_10m: () => 50, weather_code: () => 73 });
+  const obs = freshObs(now);
+  const cur = currentConditions({ om, aq: null, grid: null, alerts: [], obs, obsList: [obs], station: { id: 'KXYZ' }, fetchedAt: now }, now);
+  assert.equal(cur.conditions.precipRateIn, 0, 'dry now, whatever the forecast block says');
+  assert.deepEqual(cur.conditions.precipTypes, []);
+  assert.equal(cur.conditions.gustMph, 10, 'no gust group: gusts are the steady wind, not the forecast 50');
+  // still raised by a report of precipitation falling
+  const snowing = freshObs(now, { precipTypes: ['snow'], impliedRateIn: 0.05, precipIntensity: 'moderate', gustMph: 31 });
+  const cur2 = currentConditions({ om, aq: null, grid: null, alerts: [], obs: snowing, obsList: [snowing], station: { id: 'KXYZ' }, fetchedAt: now }, now);
+  assert.ok(cur2.conditions.precipRateIn >= 0.05);
+  assert.equal(cur2.conditions.gustMph, 31);
+});
+
+test('snow and ice count what has fallen in the last 12 hours; the Anomaly keeps the centred window', async () => {
+  const { forecastConditions, currentConditions } = await import('../js/report.js');
+  const { computeImpact } = await import('../js/scoring.js');
+  const t = Date.parse('2026-12-14T18:00:00Z');
+  const start = t + 3 * H28; // heavy snow from 3 hours from now
+  const om = omSeries28(t, { snowfall: (x) => (x > start ? 1.5 : 0), precipitation: (x) => (x > start ? 0.15 : 0), weather_code: (x) => (x > start ? 75 : 3) });
+  const snap = { om, aq: null, grid: null, alerts: [], fetchedAt: t };
+  const before = forecastConditions(snap, t + 1 * H28);
+  assert.equal(before.conditions.snow12hIn, 0, 'two hours before the snow, nothing has fallen');
+  assert.equal(computeImpact(before.conditions).floor, null, 'so no Winter Storm Warning–level minimum yet');
+  const later = forecastConditions(snap, t + 8 * H28);    // the 8 h hour included: 6 snowy hours of 1.5 in
+  assert.ok(Math.abs(later.conditions.snow12hIn - 9) < 1e-9, `${later.conditions.snow12hIn}`);
+  assert.equal(computeImpact(later.conditions).floor.alert.event, 'Winter Storm Warning–level snow');
+  assert.ok(Math.abs(before.extra.snow12hCentredIn - 6) < 1e-9, 'the Anomaly still compares the 12 h centred on now (4 snowy hours ahead)');
+  const at = t + 10 * 60e3;
+  assert.equal(currentConditions(snap, at).anomalyInputs.snow12hIn, forecastConditions(snap, at, 0).extra.snow12hCentredIn);
+});
+
+test('visibility is estimated from what is falling when no forecast of it is used', async () => {
+  const { visibilityFromPrecip, forecastConditions } = await import('../js/report.js');
+  const { computeImpact } = await import('../js/scoring.js');
+  assert.equal(visibilityFromPrecip(0.1, ['snow'], 25), 0.25, 'heavy snow: ¼ mi (NWS)');
+  assert.equal(visibilityFromPrecip(0.05, ['snow'], 25), 0.5);
+  assert.equal(visibilityFromPrecip(0.02, [], 30), 1, 'type guessed from temperature');
+  assert.equal(visibilityFromPrecip(0.4, ['rain'], 50), 1.5);
+  assert.equal(visibilityFromPrecip(0, ['snow'], 25), null, 'nothing falling: fog can\'t be estimated');
+  // four days out, heavy snow with 40 mph gusts: estimated ¼ mi, so Blizzard Warning level is reachable
+  const now = Date.parse('2026-12-14T18:00:00Z');
+  const t = now + 96 * H28;
+  const om = omSeries28(t, { precipitation: () => 0.12, snowfall: () => 1.2, wind_gusts_10m: () => 40, wind_speed_10m: () => 28, weather_code: () => 75 });
+  const fc = forecastConditions({ om, aq: null, grid: null, alerts: [], fetchedAt: now }, t);
+  assert.equal(fc.conditions.visibilityMi, 0.25);
+  assert.match(fc.src.visibilityMi, /estimated/);
+  const r = computeImpact(fc.conditions);
+  assert.equal(r.factors.find((f) => f.key === 'visibility').points, 9, '¼ mi: the full 9 points');
+});

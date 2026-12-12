@@ -112,7 +112,7 @@ export function forecastConditions(snap, t, span = HOUR) {
   // Model visibility is only trusted for the first 2 days: further out it shows
   // near-zero visibility in light snow and invents fog (see METHODOLOGY.md §5).
   const modelVisOk = t - (snap.fetchedAt ?? t) <= MODEL_VISIBILITY_HOURS * HOUR;
-  const visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omValueAt(om, 'visibility', t) : null, OM]));
+  let visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omValueAt(om, 'visibility', t) : null, OM]));
   const skyPct = set('skyPct', first([gridValueAt(grid, 'skyCover', t), GRID], [omValueAt(om, 'cloud_cover', t), OM]));
 
   const gw = gridWeatherAt(grid, t);
@@ -139,18 +139,33 @@ export function forecastConditions(snap, t, span = HOUR) {
     if (code != null) { thunderPct = code >= 95 ? 100 : 0; src.thunderPct = `${OM} (storm yes/no)`; }
   }
 
-  // 12-hour accumulations around t. NWS only forecasts amounts ~3 days out, so
-  // past that (or where it covers too little of the window) use the model.
-  const t0 = t - 6 * HOUR, t1 = t + 6 * HOUR;
-  const ice = windowAmount(gridAmountBetween(grid, 'iceAccumulation', t0, t1), omFreezingSumBetween(om, t0, t1), 'freezing-rain amount');
-  const snow = windowAmount(gridAmountBetween(grid, 'snowfallAmount', t0, t1), omSumBetween(om, 'snowfall', t0, t1));
-  const pcp = windowAmount(gridAmountBetween(grid, 'quantitativePrecipitation', t0, t1), omSumBetween(om, 'precipitation', t0, t1));
+  // 12-hour accumulations. NWS only forecasts amounts ~3 days out, so past that
+  // (or where it covers too little of the window) use the model.
+  // The Impact counts snow and ice that has fallen: the 12 hours up to the end of
+  // this hour. A window centred on now looked 6 hours ahead, so hours read
+  // "Winter Storm Warning–level snow" before any snow fell. The Anomaly keeps
+  // the centred window, because its 30-year normals are built that way.
+  const a0 = t - 11 * HOUR, a1 = t + HOUR;   // last 12 h, this hour included
+  const c0 = t - 6 * HOUR, c1 = t + 6 * HOUR; // centred (Anomaly)
+  const ice = windowAmount(gridAmountBetween(grid, 'iceAccumulation', a0, a1), omFreezingSumBetween(om, a0, a1), 'freezing-rain amount');
+  const snow = windowAmount(gridAmountBetween(grid, 'snowfallAmount', a0, a1), omSumBetween(om, 'snowfall', a0, a1));
+  const snowC = windowAmount(gridAmountBetween(grid, 'snowfallAmount', c0, c1), omSumBetween(om, 'snowfall', c0, c1));
+  const pcp = windowAmount(gridAmountBetween(grid, 'quantitativePrecipitation', c0, c1), omSumBetween(om, 'precipitation', c0, c1));
   const ice12hIn = ice?.amount ?? null;
   src.ice12hIn = ice?.src ?? null;
   const snow12hIn = snow?.amount ?? null;
   src.snow12hIn = snow?.src ?? null;
   const precip12hIn = pcp?.amount ?? null;
   src.precip12hIn = pcp?.src ?? null;
+  const snow12hCentredIn = snowC?.amount ?? null;
+  src.snow12hCentred = snowC?.src ?? null;
+
+  // Fix 4: past the model's trusted range (and in archives without visibility),
+  // estimate visibility from what is falling, by the NWS intensity definitions.
+  if (visibilityMi == null) {
+    const est = visibilityFromPrecip(precipRateIn, precipTypes, tempF);
+    if (est != null) { visibilityMi = est; src.visibilityMi = ESTIMATED_VIS; }
+  }
 
   // Hail: the largest size stated by an NWS alert in effect at this hour.
   const hz = hailFromAlerts(snap.alerts, t, 'NWS alerts', span);
@@ -167,9 +182,27 @@ export function forecastConditions(snap, t, span = HOUR) {
       tempF, dewPointF, windMph, gustMph, feelsLikeF: feels, visibilityMi, skyPct, precipRateIn,
       precipTypes, thunderPct, hailIn, ice12hIn, snow12hIn, aqi, uvIndex, pressureChange3hMb, alerts: snap.alerts || [],
     },
-    extra: { precip12hIn },
+    extra: { precip12hIn, snow12hCentredIn },
     src,
   };
+}
+
+const ESTIMATED_VIS = 'estimated from the precipitation rate (NWS intensity definitions)';
+
+/**
+ * Visibility estimated from precipitation when no forecast of it is used. Snow
+ * and sleet by the NWS snowfall-intensity definitions (heavy: ¼ mi or less,
+ * moderate: ½ mi, light: more than ½ mi) at the liquid rates the app uses for
+ * those intensities (0.10, 0.05, 0.02 in/hr); rain by typical visibilities in
+ * heavy (1–2 mi) and moderate rain. Null when nothing is falling: fog can't be
+ * estimated this way, so it stays "not forecast".
+ */
+export function visibilityFromPrecip(rateIn, types, tempF) {
+  if (!(rateIn > 0)) return null;
+  const t = types || [];
+  const frozen = t.includes('snow') || t.includes('sleet') || (!t.length && tempF != null && tempF <= 34);
+  if (frozen) return rateIn >= 0.1 ? 0.25 : rateIn >= 0.05 ? 0.5 : rateIn >= 0.02 ? 1 : 2.5;
+  return rateIn >= 0.3 ? 1.5 : rateIn >= 0.1 ? 3 : 6;
 }
 
 /** Largest hail size stated by an alert in effect at t: { size, src }. Size 0 when none; null when alerts are unknown. */
@@ -226,8 +259,10 @@ export function currentConditions(snap, now) {
     take('tempF', ob('tempF'));
     take('dewPointF', ob('dewPointF'));
     take('windMph', ob('windMph'));
-    // A missing gust in a fresh report means "no gusts": use the forecast gust, but never below the wind.
+    // A fresh report with no gust group means no gusts worth reporting: gusts are the steady
+    // wind (as for past days), not the forecast's gusts.
     if (obs.gustMph != null) take('gustMph', obs.gustMph);
+    else if (src.windMph === label && c.windMph != null) { c.gustMph = c.windMph; src.gustMph = `${label} (no gusts reported)`; }
     if (c.gustMph != null && c.windMph != null && c.gustMph < c.windMph) c.gustMph = c.windMph;
     take('visibilityMi', ob('visibilityMi'));
     if (src.skyPct !== GRID) take('skyPct', ob('skyPct')); // grid first, then the station's cloud layers
@@ -236,7 +271,12 @@ export function currentConditions(snap, now) {
       c.feelsLikeF = feelsLikeF(c.tempF, rh, c.windMph);
       src.feelsLikeF = `${label}, NWS wind-chill/heat-index formula`;
     }
-    // Precipitation: a report of precipitation falling now beats the forecast's average rate.
+    // Precipitation: a fresh report with nothing falling and an empty gauge means it is dry
+    // now, whatever the forecast's block average says. Otherwise a report of precipitation
+    // falling beats the forecast's rate.
+    if (!obs.precipTypes.length && !(obs.impliedRateIn > 0) && !(obs.precipLastHourIn > 0)) {
+      c.precipRateIn = 0; c.precipTypes = []; src.precipRateIn = `${label} reports nothing falling`; src.precipTypes = null;
+    }
     let gauge = false;
     if (obs.precipLastHourIn != null && obs.precipLastHourIn > (c.precipRateIn ?? 0)) {
       c.precipRateIn = obs.precipLastHourIn; src.precipRateIn = `${label}, last-hour gauge`; gauge = true;
@@ -261,11 +301,11 @@ export function currentConditions(snap, now) {
     src,
     anomalyInputs: {
       feelsLikeF: c.feelsLikeF, dewPointF: c.dewPointF, windMph: c.windMph, gustMph: c.gustMph,
-      precip12hIn, snow12hIn: c.snow12hIn, skyPct: c.skyPct, pressureChange3hMb: c.pressureChange3hMb,
+      precip12hIn, snow12hIn: base.extra.snow12hCentredIn, skyPct: c.skyPct, pressureChange3hMb: c.pressureChange3hMb,
     },
     anomalySrc: {
       feelsLikeF: src.feelsLikeF, dewPointF: src.dewPointF, windMph: src.windMph, gustMph: src.gustMph,
-      precip12hIn: src.precip12hIn, snow12hIn: src.snow12hIn, skyPct: src.skyPct, pressureChange3hMb: src.pressureChange3hMb,
+      precip12hIn: src.precip12hIn, snow12hIn: src.snow12hCentred, skyPct: src.skyPct, pressureChange3hMb: src.pressureChange3hMb,
     },
   };
 }
@@ -281,7 +321,7 @@ function sourceFor(f, src) {
 function forecastGapReason(snap, key) {
   const failed = errorFor(snap, FACTOR_SOURCES[key]);
   if (!failed.startsWith('none of')) return failed;
-  if (key === 'visibility') return 'Not forecast this far ahead: the model\'s visibility is only used for the first 2 days.';
+  if (key === 'visibility') return 'Not forecast this far ahead: the model\'s visibility is only used for the first 2 days. When rain or snow is falling it is estimated from the rate; dry hours (where fog could form) stay unforecast.';
   if (key === 'airQuality' || key === 'uv') return 'Not forecast this far ahead: the air-quality and UV forecast reaches about 4 days.';
   return 'Not forecast for this hour.';
 }
@@ -319,7 +359,7 @@ function memberConditions(snap, det, m, t) {
   const jEnd = idx.get(t + HOUR);              // precipitation is for the hour ending at the stamp
   const rate = jEnd !== undefined ? m.p?.[jEnd] : null;
   let snow = 0, n = 0;
-  for (let k = -5; k <= 6; k++) {               // 12-h window [t−6h, t+6h)
+  for (let k = -10; k <= 1; k++) {              // the last 12 h, this hour included: [t−11h, t+1h)
     const j = idx.get(t + k * HOUR);
     if (j !== undefined && m.s?.[j] != null) { snow += m.s[j]; n++; }
   }
@@ -612,6 +652,7 @@ export function buildReport(snap, now = Date.now()) {
       score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { level: r.floor.level, event: r.floor.alert.event } : null,
       missing: r.missing, top,
+      ...(fc.src.visibilityMi === ESTIMATED_VIS ? { estimated: ['visibility'] } : {}),
       ...(range ? { lo: range.lo, hi: range.hi, pm: range.plusMinus } : {}),
     });
     const day = hourly[hourly.length - 1].day;

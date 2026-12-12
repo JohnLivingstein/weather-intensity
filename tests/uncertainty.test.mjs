@@ -144,3 +144,26 @@ test('a model whose forecast ends partway through a day is left out of that day'
   assert.ok(d2.models.every((m) => Math.abs(m.share - 0.5) < 1e-12), 'GFS and GEM count equally');
   assert.equal(d3.range.models, 2);
 });
+
+test('outlook hours mark visibility estimated from the precipitation rate', async () => {
+  const { buildReport } = await import('../js/report.js');
+  const H = 3600e3;
+  const now = Date.parse('2026-12-11T12:30:00Z');
+  const times = []; for (let k = -48; k <= 200; k++) times.push(Date.parse('2026-12-11T00:00:00Z') + k * H);
+  const series = (v) => times.map(() => v);
+  const wet = (x) => x >= now + 100 * H && x < now + 110 * H; // snow on day 5 only
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(28), relative_humidity_2m: series(80), dew_point_2m: series(24), wind_speed_10m: series(10),
+    wind_gusts_10m: series(20), precipitation: times.map((x) => (wet(x) ? 0.06 : 0)), snowfall: times.map((x) => (wet(x) ? 0.6 : 0)),
+    visibility: series(10), cloud_cover: series(90), pressure_msl: series(1010), weather_code: times.map((x) => (wet(x) ? 73 : 3)),
+  };
+  const r = buildReport({ lat: 43.6, lon: -83.6, fetchedAt: now, timeZone: 'UTC', om, aq: null, grid: null, obs: null, obsList: [], alerts: [], ens: null, errors: {}, climo: null }, now);
+  const snowy = r.hourly.filter((x) => x.estimated?.includes('visibility'));
+  // amounts are hour-ending: the hour starting at t is the one stamped t + 1 h
+  assert.ok(snowy.length === 10 && snowy.every((x) => wet(x.t + H)), 'only the snowy hours past day 2 are estimated');
+  assert.ok(snowy.every((x) => !x.missing.includes('visibility')));
+  const last = r.hourly[r.hourly.length - 1];
+  assert.ok(last.missing.includes('visibility') && !last.estimated, 'dry hours past day 2 stay unforecast');
+  assert.ok(!r.hourly[10].estimated && !r.hourly[10].missing.includes('visibility'), 'the model\'s visibility is used in the first 2 days');
+});

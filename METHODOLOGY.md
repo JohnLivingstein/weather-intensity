@@ -94,14 +94,16 @@ Each factor contributes `w_i × s_i` **points**, and each bonus `c_k × s_a × s
 | 5 | Visibility | miles (lower is worse) | 5 | ¼ | NWS Dense Fog Advisory and Blizzard Warning visibility | 9 |
 | 6 | Thunder | % chance of thunder in this hour | 15 % | 75 % | NWS wording: below 15 % is not mentioned; 75 %+ means thunderstorms are expected | 9 |
 | 7 | Hail | stone size squared, in² (§2.4.1) | ½ in (marble): 0.25 | 1 in (quarter): 1 | NWS severe-thunderstorm hail criterion | 10 |
-| 8 | Ice accretion | inches of ice in the 12 h around now (6 h back, 6 h ahead) | 0 | 0.25 in | NWS Ice Storm Warning criterion | 3 |
-| 9 | New snow | inches of snow in the same 12 h window | 0 | 6 in | NWS Winter Storm Warning criterion for southern Michigan (6 in / 12 h) | 2 |
+| 8 | Ice accretion | inches of ice in the last 12 h (this hour included) | 0 | 0.25 in | NWS Ice Storm Warning criterion | 3 |
+| 9 | New snow | inches of snow in the last 12 h (this hour included) | 0 | 6 in | NWS Winter Storm Warning criterion for southern Michigan (6 in / 12 h) | 2 |
 | 10 | Air quality | US AQI | 50 | 150 | Top of "Unhealthy for Sensitive Groups"; above 150 it is unhealthy for everyone (EPA) | 4 |
 | 11 | Humidity | dew point °F | 60 | 75 | 60 °F is where air starts to feel sticky; 75 °F+ is oppressive | 4 |
 | 12 | UV index | index | 2 | 8 | EPA "Very High": unprotected skin burns in about 15 minutes | 3 |
 | 13 | Sky cover | % | 50 | 100 | Mostly cloudy → overcast (small weight: gloom, not danger) | 3 |
 | 14 | Pressure change | absolute change over the last 3 h, mb | 1 | 6 | 6 mb / 3 h is what airport reports flag as "pressure rising/falling rapidly" | 2 |
 | | | | | | **Total** | **100** |
+
+**Snow and ice count what has already come down.** These two factors stand for snow on the roads and ice on trees and lines, so they total the last 12 hours, this hour included. Until v28 the window reached 6 hours ahead, which scored a dry hour Severe two hours before the snow began. The Anomaly Score (§3.3) still compares the 12 hours around now, because its 30-year normals are built that way.
 
 The comfort point is 65 °F. Feels-like uses the official NWS formulas: wind chill when the air temperature is 50 °F or colder and the wind is over 3 mph, heat index when it is 80 °F or warmer, and plain air temperature otherwise.
 
@@ -225,8 +227,10 @@ So weather that meets an NWS alert criterion counts as that alert, issued or not
 | Gusts 58 mph or wind 40 mph | High Wind Warning | 75 |
 | Wind chill −25 °F or colder | Extreme Cold Warning | 75 |
 | Heat index 105 °F or hotter | Extreme Heat Warning | 75 |
-| 6 in of snow in 12 h | Winter Storm Warning | 75 |
-| ¼ in of ice in 12 h | Ice Storm Warning | 75 |
+| 6 in of snow in the last 12 h | Winter Storm Warning | 75 |
+| ¼ in of ice in the last 12 h | Ice Storm Warning | 75 |
+| US AQI 301 or higher (EPA Hazardous) | an extreme alert | 90 |
+| US AQI 201 or higher (EPA Very Unhealthy) | a warning | 75 |
 | Hail 2¾ in, or thunder with 80 mph gusts | Severe Thunderstorm Warning, destructive | 100 |
 | Hail 1¾ in, or thunder with 70 mph gusts | Severe Thunderstorm Warning, considerable damage | 85 |
 | Hail 1 in, or thunder with 58 mph gusts | Severe Thunderstorm Warning | 75 |
@@ -235,9 +239,10 @@ So weather that meets an NWS alert criterion counts as that alert, issued or not
 | Wind chill −15 °F or colder | Cold Weather Advisory | 40 |
 | Heat index 100 °F or hotter | Heat Advisory | 40 |
 | Visibility ¼ mi | Dense Fog Advisory | 40 |
-| 3 in of snow in 12 h, or freezing rain or sleet falling | Winter Weather Advisory | 40 |
+| 3 in of snow in the last 12 h, or freezing rain or sleet falling | Winter Weather Advisory | 40 |
+| US AQI 151 or higher (EPA Unhealthy) | an advisory | 40 |
 
-The criteria are those of the Great Lakes NWS offices, the same ones the severe benchmarks (§2.3) come from. With them, a hazard at warning level scores like an issued warning:
+The criteria are those of the Great Lakes NWS offices, the same ones the severe benchmarks (§2.3) come from. Air quality has no NWS criterion (an Air Quality Alert carries no level), so the EPA AQI bands stand in: Unhealthy for everyone counts as an advisory, Very Unhealthy as a warning, Hazardous as an extreme alert. Before v28, the June 2023 Canadian wildfire smoke at Detroit, among the worst air in the world that week, scored 13–26. With them, a hazard at warning level scores like an issued warning:
 
 | Alone, no alert issued | Before | Now |
 |---|---:|---:|
@@ -245,7 +250,10 @@ The criteria are those of the Great Lakes NWS offices, the same ones the severe 
 | −25 °F wind chill | 22.0 | **80.5** |
 | 105 °F heat index | 28.7 | **82.2** |
 | ¼ mi fog | 15.2 | **43.8** |
-| 6 in of snow in 12 h, calm | 38.7 | **84.7** |
+| 6 in of snow in the last 12 h, calm | 38.7 | **84.7** |
+| AQI 160 (smoke), otherwise a pleasant day | 4.9 | **41.2** |
+| AQI 210 (thick smoke) | 6.9 | **76.7** |
+| AQI 320 (hazardous smoke), 2 mi visibility | 17.0 | **94.2** |
 
 The score's breakdown names the criterion, e.g. "Winter Storm Warning–level snow: minimum 75". One limit: past the criterion, a more extreme version of the same lone hazard adds only a quarter of its extra weather points (−45 °F wind chill scores 82.3 against 80.5 at −25 °F).
 
@@ -261,8 +269,8 @@ bonus = c × s_a × s_b
 
 | Bonus | s_a | s_b | c | Why |
 |---|---|---|---:|---|
-| Blowing snow | Wind gusts | Snow: the larger of the falling rate (at the snow multiplier) and new snow in 12 h | 10 | Wind lifts falling and fresh snow into whiteouts and drifts |
-| Ice + wind | Wind gusts | Ice accretion (12 h) | 6 | Ice-loaded trees and power lines break in wind |
+| Blowing snow | Wind gusts | Snow: the larger of the falling rate (at the snow multiplier) and new snow in the last 12 h | 10 | Wind lifts falling and fresh snow into whiteouts and drifts |
+| Ice + wind | Wind gusts | Ice accretion (last 12 h) | 6 | Ice-loaded trees and power lines break in wind |
 | Storm winds | Wind gusts | Thunder chance | 6 | Thunderstorms bring sudden damaging gusts |
 | Flash flooding | Rain rate (rain only, ÷ 0.30 in/hr) | Thunder chance | 4 | Downpours in thunderstorms flood roads quickly |
 
@@ -456,12 +464,12 @@ Each example lists only the factors that scored. Every other factor was below it
 | Wind gusts | 40 mph | 15 → 58 | 25/43 = 0.581 | 8 | **4.7** |
 | Sustained wind | 30 mph | 10 → 40 | 20/30 = 0.667 | 5 | **3.3** |
 | Visibility | 0.10 mi | 5 → ¼ | (5−0.1)/(5−0.25) = 1.032 | 9 | **9.3** |
-| New snow (12 h) | 10 in | 0 → 6 | 1.667 | 2 | **3.3** |
+| New snow (last 12 h) | 10 in | 0 → 6 | 1.667 | 2 | **3.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −4.0 mb | 1 → 6 | 0.600 | 2 | **1.2** |
 | *14 factors* | | | | | *70.4* |
 | **Blowing snow bonus** | gusts 0.581 × snow (larger of 1.600 and 1.667) | 10 × gusts × snow | 0.581 × 1.667 = 0.969 | 10 | **+9.7** |
-| **Impact Score** | | | | | **95.0 — Severe**. The weather alone is 80.1; 10 in of snow in 12 h is Winter Storm Warning level: 75 + 80.1 ÷ 4 = 95.0. An issued Blizzard Warning gives the same |
+| **Impact Score** | | | | | **95.0 — Severe**. The weather alone is 80.1; 10 in of snow in the last 12 h is Winter Storm Warning level: 75 + 80.1 ÷ 4 = 95.0. An issued Blizzard Warning gives the same |
 
 #### C. Light freezing rain, otherwise calm: 31 °F, wind 3 mph, 0.04 in/hr freezing rain
 
@@ -470,7 +478,7 @@ Each example lists only the factors that scored. Every other factor was below it
 | Feels-like temperature | 31 °F (34° below 65 °F) | 55 °F → −25 °F | 0.300 | 20 | **6.0** |
 | Precipitation | 0.04 in/hr: 0.012 as freezing rain × 25 + 0.028 more × 6 = 0.47 | 0 → 0.30 | 1.560 | 18 | **28.1** |
 | Visibility | 3.0 mi | 5 → ¼ | 0.421 | 9 | **3.8** |
-| Ice accretion (12 h) | 0.25 in | 0 → 0.25 | 1.000 | 3 | **3.0** |
+| Ice accretion (last 12 h) | 0.25 in | 0 → 0.25 | 1.000 | 3 | **3.0** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | **Impact Score** | | | | | **86.0 — Severe**. The weather alone is 43.9; ¼ in of ice is Ice Storm Warning level: 75 + 43.9 ÷ 4 = 86.0 |
 
@@ -488,7 +496,7 @@ The same 0.04 in/hr falling as plain rain at 34 °F scores 14.4 (Calm).
 | Sustained wind | 50 mph | 10 → 40 | **1.333** | 5 | **6.7** |
 | Visibility | 0 mi | 5 → ¼ | 1.053 | 9 | **9.5** |
 | Thunder chance | 20 % (thundersnow) | 15 → 75 | 0.083 | 9 | **0.8** |
-| New snow (12 h) | 16 in | 0 → 6 | **2.667** | 2 | **5.3** |
+| New snow (last 12 h) | 16 in | 0 → 6 | **2.667** | 2 | **5.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −7.0 mb | 1 → 6 | **1.200** | 2 | **2.4** |
 | *14 factors* | | | | | *111.6* |
@@ -525,12 +533,12 @@ With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Sc
 | Wind gusts | 36 mph | 15 → 58 | 0.488 | 8 | **3.9** |
 | Sustained wind | 20 mph | 10 → 40 | 0.333 | 5 | **1.7** |
 | Visibility | 0.4 mi | 5 → ¼ | 0.968 | 9 | **8.7** |
-| New snow (12 h) | 9 in | 0 → 6 | 1.500 | 2 | **3.0** |
+| New snow (last 12 h) | 9 in | 0 → 6 | 1.500 | 2 | **3.0** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −3.0 mb | 1 → 6 | 0.400 | 2 | **0.8** |
 | *14 factors* | | | | | *65.5* |
 | **Blowing snow bonus** | gusts 0.488 × snow (larger of 1.800 and 1.500) | 10 × gusts × snow | 0.879 | 10 | **+8.8** |
-| **Impact Score** | | | | | **93.6 — Severe**. The weather alone is 74.3; 9 in of snow in 12 h is Winter Storm Warning level: 75 + 74.3 ÷ 4 = 93.6, the same as with the warning issued |
+| **Impact Score** | | | | | **93.6 — Severe**. The weather alone is 74.3; 9 in of snow in the last 12 h is Winter Storm Warning level: 75 + 74.3 ÷ 4 = 93.6, the same as with the warning issued |
 
 Before hail was added (weights 22/20/9/6/10…), this storm scored 88.1, with a blowing-snow bonus that counted its snow twice.
 
@@ -579,6 +587,11 @@ All sources are free and need no API keys.
 2. Otherwise the NWS forecast grid for this hour.
 3. Otherwise the Open-Meteo model.
 
+The station is believed when it says things are calmer than forecast, too:
+
+- **Nothing falling.** A fresh report with no precipitation, no rate and nothing in the last hour sets precipitation to 0, even if the forecast has rain or snow this hour. Before v28 a dry station under a forecast of heavy snow starting this hour scored 90.5 (Severe); now 14.2 (Calm).
+- **No gusts.** Airports report a gust only when there is one. A fresh report of the wind with no gust means the gusts are the steady wind, not the forecast's gusts. Before v28 a 10 mph breeze under a forecast of 50 mph gusts scored 45 (Wind Advisory level); now 12.1.
+
 Feels-like is computed from the station's own temperature, humidity and wind with the NWS formulas.
 
 **The 7-day outlook** scores every hour for the next 168 hours from the forecasts alone, with the same formula. How far each forecast reaches decides where its numbers come from:
@@ -588,10 +601,23 @@ Feels-like is computed from the station's own temperature, humidity and wind wit
 | Feels-like, wind, gusts, dew point, sky cover, thunder chance, precipitation type | NWS forecast grid | The whole week |
 | Precipitation rate, new snow, ice | NWS grid for about the first 3 days, then the Open-Meteo model. Model ice is the precipitation it forecasts as freezing rain or drizzle. | The whole week |
 | Pressure change | Open-Meteo model | The whole week |
-| Visibility | Open-Meteo model, **first 2 days only** | 2 days |
+| Visibility | Open-Meteo model for the **first 2 days**; after that, estimated from the precipitation rate while rain or snow is falling | 2 days, then only when something is falling |
 | Air quality, UV | Open-Meteo Air Quality | About 4 days |
 
-- **Visibility stops after 2 days on purpose.** Further out, the model showed near-zero visibility in light snow (0.02 mi at 0.016 in/hr) and produced fog with no precipitation behind it. That would have added up to 10 points to those hours, so the app leaves it out.
+- **Model visibility stops after 2 days on purpose.** Further out, the model showed near-zero visibility in light snow (0.02 mi at 0.016 in/hr) and produced fog with no precipitation behind it. That would have added up to 10 points to those hours.
+- **Instead, visibility is estimated from what is falling** (since v28). Without it, a snowstorm 4 days out lost its whiteout points and jumped when day 2 arrived. The estimate follows the NWS intensity definitions:
+
+  | Falling | Rate (water) | Visibility |
+  |---|---|---:|
+  | Snow or sleet (or unknown type at 34 °F or colder), heavy | 0.10 in/hr or more | ¼ mi |
+  | moderate | 0.05 in/hr or more | ½ mi |
+  | light | 0.02 in/hr or more | 1 mi |
+  | very light | less | 2½ mi |
+  | Rain, heavy | 0.30 in/hr or more | 1½ mi |
+  | moderate | 0.10 in/hr or more | 3 mi |
+  | light | less | 6 mi (no points) |
+
+  Heavy snow 4 days out (0.12 in/hr, 25 mph gusts) now scores 73.4 instead of 64.4; heavy rain (0.35 in/hr) 32.1 instead of 25.5. Dry hours stay unforecast, so fog past day 2 still isn't counted. Past days whose record has no visibility (the ERA5 archive) use the same estimate unless a station measured it.
 - **Past each limit the factor counts as 0.** Under the chart, the app says which factors stop and when.
 
 **How sure is the forecast? (the ± ranges)**
@@ -682,4 +708,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 38 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations. Hail that was actually reported nearby also counts under storm reports (§2.7).
+- **A station without a weather sensor looks dry.** "Now" trusts a fresh report that nothing is falling. Almost every airport station has a precipitation sensor, but if the nearest one doesn't, rain overhead would be missed until the report is over 90 minutes old.
+- **Smoke forecasts run low.** The air quality model often underestimates wildfire smoke, so a smoky day can score lower in the outlook than it does once stations report it.
+- **Estimated visibility is coarse.** Past day 2 and in archives, visibility comes from seven steps of the precipitation rate, so a squall with brief whiteouts and steady snow look the same.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.
