@@ -5,6 +5,7 @@
 
 import { loadClimatology } from './climate.js';
 import { stormReportKind, STORM_REPORTS, PRECIP_TYPES } from './scoring.js';
+import { loadDailyAqi, makeFetchRange, hourlyLayerUrl, parseHourlyLayer, STATE_FIPS } from './airnow.js';
 
 export const FALLBACK_LOCATION = { lat: 43.6282, lon: -83.5572 };
 
@@ -524,7 +525,51 @@ export function prepareEnsemble(raw) {
  * @param {{get(key):Promise, set(key, value):Promise}} [o.bigCache] async store for large data (the ensembles).
  *   The app asks for 92 when its saved history has gaps and 3 otherwise.
  */
-export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, bigCache = null, now = Date.now(), onProgress = () => {}, pastDays = 31 }) {
+/* ------------------------------------------------------------------ */
+/* Measured air quality (EPA AirNow)                                   */
+/* ------------------------------------------------------------------ */
+const airnowKey = (lat, lon) => `wi-airnow-v1:${lat.toFixed(2)},${lon.toFixed(2)}`;
+
+/** The states (two-digit AirNow codes) whose monitors can be near: the location's own and those of monitors near it now. */
+export function airnowPrefixes(state, nearby = []) {
+  return [...new Set([STATE_FIPS[state], ...nearby].filter(Boolean))];
+}
+
+/**
+ * Each day's measured AQI (AirNow daily file, nearest monitors), cached per
+ * place: a day more than 3 days old never changes; newer ones are read again
+ * after 6 hours. → Map(day → result | null when no monitor reported nearby).
+ */
+export async function loadMeasuredDays({ lat, lon, days, prefixes, storage = null, now = Date.now(), fetchRange = makeFetchRange(), concurrency = 6 }) {
+  const out = new Map();
+  if (!prefixes.length || !days.length) return out;
+  const key = airnowKey(lat, lon);
+  let cache = {};
+  try { cache = JSON.parse(storage?.getItem(key) || '{}'); } catch { cache = {}; }
+  const todo = [];
+  for (const d of days) {
+    const e = cache[d];
+    if (e && (e.final || now - e.at < 6 * HOUR)) out.set(d, e.r ?? null); else todo.push(d);
+  }
+  const errors = [];
+  let next = 0;
+  await Promise.all(Array.from({ length: Math.min(concurrency, todo.length) }, async () => {
+    while (next < todo.length) {
+      const d = todo[next++];
+      try {
+        const r = await loadDailyAqi({ lat, lon, day: d, prefixes, fetchRange });
+        const final = now - Date.parse(`${d}T12:00:00Z`) > 3 * 86400e3;
+        cache[d] = { r: r ?? null, at: now, ...(final ? { final: true } : {}) };
+        out.set(d, r ?? null);
+      } catch (e) { errors.push(e.message); }
+    }
+  }));
+  try { storage?.setItem(key, JSON.stringify(cache)); } catch { /* storage full: keep in memory */ }
+  if (errors.length && !out.size) throw new Error(errors[0]);
+  return out;
+}
+
+export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage = null, bigCache = null, now = Date.now(), onProgress = () => {}, pastDays = 31, fetchRange = makeFetchRange() }) {
   pastDays = Math.max(2, Math.min(92, Math.round(pastDays)));
   const errors = {};
   const snap = { lat, lon, fetchedAt: now, errors, place: null, grid: null, obs: null, obsList: [], station: null, alerts: null, om: null, aq: null, climo: null, ens: null };
@@ -659,8 +704,39 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     if (alerts.status === 'rejected') errors.pastAlerts = alerts.reason?.message;
   });
 
-  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart]);
+  // Measured air quality: the nearest monitors' hourly readings (last ~26 h)
+  // and, for the days history rebuilds, each day's official daily AQI.
+  const layerPart = getJSON(hourlyLayerUrl(lat, lon))
+    .then((j) => {
+      if (j?.error) throw new Error(j.error.message || 'AirNow layer error');
+      const { hours, prefixes } = parseHourlyLayer(j, lat, lon);
+      snap.aqHourly = hours;
+      snap.aqPrefixes = prefixes;
+      onProgress('airnow-hourly');
+    })
+    .catch((e) => { errors.airnow = e.message; });
+  const dailyAqPart = Promise.allSettled([nwsPart, omPart, layerPart]).then(async () => {
+    const tz = snap.place?.timeZone || snap.omTimeZone || Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const prefixes = airnowPrefixes(snap.place?.state, snap.aqPrefixes);
+    snap.aqPrefixes = prefixes;
+    const days = [];
+    for (let k = pastDays + 1; k >= 1; k--) days.push(localDay(now - k * 24 * HOUR, tz));
+    try {
+      snap.aqDaily = await loadMeasuredDays({ lat, lon, days: [...new Set(days)], prefixes, storage, now, fetchRange });
+      onProgress('airnow-daily');
+    } catch (e) {
+      errors.airnow = errors.airnow ? `${errors.airnow}; ${e.message}` : e.message;
+    }
+  });
+
+  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart, layerPart, dailyAqPart]);
   return snap;
+}
+
+/** A time's local date (YYYY-MM-DD) in a time zone. */
+function localDay(t, tz) {
+  const p = localParts(t, tz);
+  return `${p.y}-${String(p.m).padStart(2, '0')}-${String(p.d).padStart(2, '0')}`;
 }
 
 /* ------------------------------------------------------------------ */
@@ -678,7 +754,7 @@ const shiftDay = (day, n) => {
  * ago), plus past air quality where it exists (about 2022 on). Returns a
  * snapshot-shaped object the scoring code can use like a forecast.
  */
-export async function loadArchiveDay({ lat, lon, day, stationId = null, state = null, getJSON = makeGetJSON() }) {
+export async function loadArchiveDay({ lat, lon, day, stationId = null, state = null, aqPrefixes = [], getJSON = makeGetJSON(), fetchRange = makeFetchRange() }) {
   const range = { start_date: shiftDay(day, -1), end_date: shiftDay(day, 1) };
   const common = { latitude: fix(lat), longitude: fix(lon), timeformat: 'unixtime', timezone: 'auto', ...range };
   const archUrl = 'https://archive-api.open-meteo.com/v1/archive?' + new URLSearchParams({
@@ -688,11 +764,13 @@ export async function loadArchiveDay({ lat, lon, day, stationId = null, state = 
   });
   const aqUrl = 'https://air-quality-api.open-meteo.com/v1/air-quality?' + new URLSearchParams({ ...common, hourly: 'us_aqi,uv_index' });
   const dayStart = Date.parse(`${day}T00:00:00Z`);
-  const [arch, aq, obs, alerts, reports] = await Promise.allSettled([
+  const prefixes = airnowPrefixes(state, aqPrefixes);
+  const [arch, aq, obs, alerts, reports, measured] = await Promise.allSettled([
     getJSON(archUrl), getJSON(aqUrl),
     stationId ? loadPastObs({ stationId, startMs: dayStart - 12 * HOUR, endMs: dayStart + 36 * HOUR, getJSON }) : Promise.resolve(null),
     loadPastAlerts({ lat, lon, startDay: range.start_date, endDay: range.end_date, getJSON }),
     loadStormReports({ lat, lon, state, startMs: dayStart - 18 * HOUR, endMs: dayStart + 42 * HOUR, getJSON }),
+    prefixes.length ? loadDailyAqi({ lat, lon, day, prefixes, fetchRange }) : Promise.resolve(undefined),
   ]);
   if (arch.status !== 'fulfilled') throw new Error(arch.reason?.message || 'the weather archive did not answer');
   const om = omSeries(arch.value);
@@ -704,7 +782,11 @@ export async function loadArchiveDay({ lat, lon, day, stationId = null, state = 
     pastObs: obs.status === 'fulfilled' ? obs.value : null, pastObsStation: stationId,
     pastAlerts: alerts.status === 'fulfilled' ? alerts.value : null,
     stormReports: reports.status === 'fulfilled' ? reports.value : null,
+    aqDaily: measured.status === 'fulfilled' && measured.value !== undefined ? new Map([[day, measured.value]]) : null,
+    aqPrefixes: prefixes,
     errors: {
+      ...(measured.status === 'rejected' ? { airnow: measured.reason?.message } : {}),
+      ...(measured.status === 'fulfilled' && measured.value === undefined ? { airnow: 'no AirNow daily file for that date (they start in late 2018)' } : {}),
       ...(reports.status === 'rejected' ? { stormReports: reports.reason?.message } : {}),
       ...(hasAq ? {} : { aq: 'no air-quality record for that date (records start around 2022)' }),
       ...(obs.status === 'rejected' ? { pastObs: obs.reason?.message } : {}),

@@ -242,7 +242,7 @@ So weather that meets an NWS alert criterion counts as that alert, issued or not
 | 3 in of snow in the last 12 h, or freezing rain or sleet falling | Winter Weather Advisory | 40 |
 | US AQI 151 or higher (EPA Unhealthy) | an advisory | 40 |
 
-The criteria are those of the Great Lakes NWS offices, the same ones the severe benchmarks (§2.3) come from. Air quality has no NWS criterion (an Air Quality Alert carries no level), so the EPA AQI bands stand in: Unhealthy for everyone counts as an advisory, Very Unhealthy as a warning, Hazardous as an extreme alert. Before v28, the June 2023 Canadian wildfire smoke at Detroit, among the worst air in the world that week, scored 13–26. With them, a hazard at warning level scores like an issued warning:
+The criteria are those of the Great Lakes NWS offices, the same ones the severe benchmarks (§2.3) come from. Air quality has no NWS criterion (an Air Quality Alert carries no level), so the EPA AQI bands stand in: Unhealthy for everyone counts as an advisory, Very Unhealthy as a warning, Hazardous as an extreme alert. Before v28, the June 2023 Canadian wildfire smoke at Detroit, among the worst air in the world that week, scored 13–26. The AQI itself also has to be measured rather than modelled (§5.1): on July 16, 2026 the Bay City monitor measured a daily AQI of 394 (Hazardous) while the air-quality model never passed 145, and the day scored 11.3. With measured air quality it scores **97.8 (Severe)**, with a day average of 96.2. With them, a hazard at warning level scores like an issued warning:
 
 | Alone, no alert issued | Before | Now |
 |---|---:|---:|
@@ -596,7 +596,8 @@ All sources are free and need no API keys.
 | Hourly forecast fields | NWS `/gridpoints/{office}/{x},{y}` | apparent temperature, wind, gusts, QPF, snowfall, ice, sky cover, dew point, thunder chance, weather type |
 | What is happening now | NWS latest observations from the nearest reporting station (up to 3 tried) | Used only if under 90 minutes old |
 | Alerts | NWS `/alerts/active?point=` | Also supplies the expected hail size and the tornado tags (confirmed, damage threat) |
-| UV index, US AQI | Open-Meteo Air Quality API | |
+| US AQI, measured | EPA AirNow monitors: the hourly monitor layer (last ~26 h) and the daily data files (from late 2018) | Nearest monitor of each pollutant within 50 mi; see §5.1 |
+| UV index; AQI forecast and gaps | Open-Meteo Air Quality API | Model (CAMS); badly undersells wildfire smoke |
 | Visibility forecast, pressure trend for the outlook, backup for everything | Open-Meteo Forecast API | Added because the NWS grid for this area has no visibility or pressure fields |
 | 30-year normals | Open-Meteo Archive API (ERA5) | Cached on the phone; downloaded about once a month per place |
 | Past station measurements, past NWS alerts | Iowa Environmental Mesonet (IEM), Iowa State University | Used for history and looked-up days |
@@ -613,6 +614,25 @@ The station is believed when it says things are calmer than forecast, too:
 - **No gusts.** Airports report a gust only when there is one. A fresh report of the wind with no gust means the gusts are the steady wind, not the forecast's gusts. Before v28 a 10 mph breeze under a forecast of 50 mph gusts scored 45 (Wind Advisory level); now 12.1.
 
 Feels-like is computed from the station's own temperature, humidity and wind with the NWS formulas.
+
+#### 5.1 Air quality is measured, not modelled, wherever a monitor reported
+
+Until v30 the AQI came only from Open-Meteo's air-quality model (CAMS), and the model badly undersells wildfire smoke. During the July 2026 smoke at the default location it was too low and a day late:
+
+| Day (2026) | Measured, Bay City monitor (daily AQI) | Model's highest AQI that day |
+|---|---:|---:|
+| July 15 | 176 (Unhealthy) | 64 |
+| July 16 | **394 (Hazardous)** | 145 |
+| July 17 | 278 (Very Unhealthy) | 183 |
+| July 18 | 96 (Moderate) | 178 |
+
+So the AQI now comes from the EPA's AirNow monitors, all free and keyless:
+
+- **Now, and the last ~26 hours, hour by hour:** AirNow's public monitor layer, which holds each monitor's hourly reading (the NowCast AQI AirNow shows as "current"). "Now" uses the latest hour, if it ended within the last 3 hours.
+- **Past days (history and looked-up days):** AirNow's daily data file, which gives each monitor's official daily AQI (24-hour PM2.5 and PM10, 8-hour ozone), from late 2018 on. The file is about 650 KB, but it is sorted by site id, and US site ids start with the state's code, so the app reads only the nearby states' lines, with HTTP range requests: about 45 KB a day. Filling 92 days of history once costs about 3 MB; each day is then kept on the phone.
+- **Which monitor:** the nearest one of each pollutant (PM2.5, ozone, PM10) within 50 miles, and the largest of those AQIs, as the EPA defines the AQI. The states searched are the location's own and those of the monitors near it now.
+- **Forecast hours** use the model, but the first 12 start from what is measured now: AQI = model + w × (measured − model), w = 1 − hours ahead ÷ 12, only when the measurement is higher. Smoke that is here doesn't vanish at the next hour because the model missed it, while smoke the model expects to arrive is kept.
+- **Where no monitor reported** (more than 50 miles away, a gap, or before late 2018), the model is used, and the day's panel says so.
 
 **The 7-day outlook** scores every hour for the next 168 hours from the forecasts alone, with the same formula. How far each forecast reaches decides where its numbers come from:
 
@@ -684,7 +704,8 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 
 - **Sources, in order of trust:**
   1. **What the nearest weather station measured**, for every hour it has: temperature, humidity, wind, gusts, visibility, rain-gauge amount, reported precipitation type and intensity, thunder, pressure and clouds. These come from the Iowa Environmental Mesonet (IEM) archive of airport reports.
-  2. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past air quality and UV.
+  2. **What the nearest air-quality monitors measured** (EPA AirNow, §5.1): the hourly reading where AirNow still has it, otherwise the day's official daily AQI.
+  3. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past UV, and air quality where no monitor reported.
 - **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
 - **NWS storm reports count too** (§2.7): tornadoes, hail, wind damage and measured gusts, and flooding within 15 miles (rain, snow and ice totals are listed but don't add points). A day when a tornado touched down nearby scores far higher than one with just a warning.
 - **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. Since October 2007, tornado, severe thunderstorm, flash flood and other storm-based warnings cover a drawn polygon rather than whole counties, and only count when that polygon covered the location; IEM's by-point list matches them by county, which at Sebewaing, MI counted 8 of 9 Tornado Warnings since 2008 that never covered the town. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in, so its peak is 100 + 52.7 ÷ 4 = **113 (Extreme)**; the weather alone, including 17.5 hail points, scored 52.7.
@@ -729,6 +750,8 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 38 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations. Hail that was actually reported nearby also counts under storm reports (§2.7).
 - **A station without a weather sensor looks dry.** "Now" trusts a fresh report that nothing is falling. Almost every airport station has a precipitation sensor, but if the nearest one doesn't, rain overhead would be missed until the report is over 90 minutes old.
-- **Smoke forecasts run low.** The air quality model often underestimates wildfire smoke, so a smoky day can score lower in the outlook than it does once stations report it.
+- **Smoke forecasts still run low.** "Now" and past days use measured air quality, but the forecast's AQI is the model's, which badly undersells wildfire smoke. The first 12 forecast hours start from the measured value, then the model takes over, so a plume the model misses can still look like it clears too soon.
+- **A past day's AQI is the whole day's.** Beyond AirNow's last ~26 hours, each hour of a day gets that day's official AQI (24-hour PM2.5 and PM10, 8-hour ozone). Smoke that arrived in the afternoon therefore counts from midnight, which raises the day average more than the peak.
+- **The nearest monitor stands for your air.** Monitors can be 10–50 miles away; smoke and ozone are usually regional, but a local source (a nearby fire, a highway) can make them differ. Beyond 50 miles, or before late 2018, the model is used.
 - **Estimated visibility is coarse.** Past day 2 and in archives, visibility comes from seven steps of the precipitation rate, so a squall with brief whiteouts and steady snow look the same.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

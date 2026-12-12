@@ -1015,7 +1015,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 11; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility
+const HISTORY_REV = 12; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow)
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1214,7 +1214,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v12:${lat.toFixed(1)},${lon.toFixed(1)}`; // v12: snow/ice from the last 12 h, smoke, estimated visibility
+const lookupKey = (lat, lon) => `wi-lookup-v13:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow)
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
@@ -1269,9 +1269,10 @@ async function lookUpDay(day) {
   lookupMessage(`Looking up ${timeFmt(Date.parse(`${day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' })}…`);
   try {
     const stationId = r.location.nearestStation || r.location.station?.id || null;
-    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, state: r.location.state, getJSON: makeGetJSON() });
+    const snap = await loadArchiveDay({ lat: r.location.lat, lon: r.location.lon, day, stationId, state: r.location.state, aqPrefixes: r.location.aqPrefixes || [], getJSON: makeGetJSON() });
     const reason = (key) => (key === 'visibility' ? 'The weather archive has no visibility.'
-      : key === 'airQuality' || key === 'uv' ? 'No air-quality record for that date (records start around 2022).'
+      : key === 'airQuality' ? 'No air-quality record for that date (AirNow monitors from late 2018; the air-quality model from about 2022).'
+        : key === 'uv' ? 'No UV record for that date (records start around 2022).'
         : 'No record for this hour.');
     const entry = scoreDays(snap, snap.timeZone || tz, snap.om.times[0], snap.om.times[snap.om.times.length - 1] + HOUR, { reason })
       .find((x) => x.day === day);
@@ -1286,7 +1287,12 @@ async function lookUpDay(day) {
       : `No station measurements${snap.errors.pastObs ? ` (${snap.errors.pastObs})` : ' for that date'}; rebuilt from the ERA5 weather archive (a model of past weather, which can miss small storms).`);
     parts.push(snap.pastAlerts ? 'NWS alerts and storm reports from the Iowa Environmental Mesonet archive (records from the mid-2000s).' : `Past NWS alerts unavailable${snap.errors.pastAlerts ? ` (${snap.errors.pastAlerts})` : ''}.`);
     if (!snap.stormReports) parts.push(`Storm reports unavailable${snap.errors.stormReports ? ` (${snap.errors.stormReports})` : ''}.`);
-    if (snap.errors.aq) parts.push('No air-quality record that far back.');
+    const aqDay = snap.aqDaily?.get(day);
+    if (aqDay) parts.push(`Air quality measured by AirNow monitors: the day's AQI was ${aqDay.aqi} at ${aqDay.site}, ${Math.round(aqDay.distanceMi)} mi (${aqDay.pollutant}).`);
+    else {
+      const why = snap.aqDaily ? 'No AirNow monitor reported within 50 mi that day' : 'No AirNow record for that date (they start in late 2018)';
+      parts.push(snap.errors.aq ? `${why}, and no air-quality model record either.` : `${why}, so air quality is the model's, which can badly undersell wildfire smoke.`);
+    }
     entry.note = parts.join(' ');
     cache[day] = entry;
     const keys = Object.keys(cache);

@@ -8,6 +8,7 @@ import {
   FROZEN_CAP_IN_HR, precipParts,
 } from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
+import { aqiSource, AQ_NOW_MAX_AGE_H } from './airnow.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
   omSumBetween, pressureChange3h, precipTypeFromWmo, localParts, REFERENCE_KM,
@@ -27,6 +28,7 @@ export const SOURCE_NAMES = {
   ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
   pastObs: 'Past station measurements (IEM)', pastAlerts: 'Past NWS alerts (IEM)',
   stormReports: 'NWS storm reports (IEM)',
+  airnow: 'AirNow air quality monitors (EPA)',
 };
 export const HISTORY_DAYS = 30;
 
@@ -34,7 +36,7 @@ export const HISTORY_DAYS = 30;
 const FACTOR_SOURCES = {
   thermal: ['obs', 'grid', 'om'], precip: ['grid', 'om', 'obs'], gust: ['obs', 'grid', 'om'],
   wind: ['obs', 'grid', 'om'], visibility: ['obs', 'grid', 'om'], thunder: ['grid', 'om'], hail: ['alerts', 'obs'], ice: ['grid'],
-  snow: ['grid', 'om'], airQuality: ['aq'], humidity: ['obs', 'grid', 'om'], uv: ['aq'],
+  snow: ['grid', 'om'], airQuality: ['airnow', 'aq'], humidity: ['obs', 'grid', 'om'], uv: ['aq'],
   sky: ['grid', 'obs', 'om'], pressure: ['obs', 'om'],
 };
 // Which condition field feeds each Impact factor.
@@ -243,6 +245,9 @@ export function currentConditions(snap, now) {
     if (snap.aq.current.aqi != null) { c.aqi = snap.aq.current.aqi; src.aqi = AQ; }
     if (snap.aq.current.uv != null) { c.uvIndex = snap.aq.current.uv; src.uvIndex = AQ; }
   }
+  // ...but what the nearest monitors measure beats the model.
+  const aqNow = measuredAqiNow(snap, now);
+  if (aqNow) { c.aqi = aqNow.aqi; src.aqi = aqiSource(aqNow, 'hour'); }
 
   const obs = snap.obs && now - snap.obs.time <= FRESH_OBS_MS ? snap.obs : null;
   if (obs) {
@@ -544,6 +549,7 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     const fc = forecastConditions(snap, t);
     const ob = snap.pastObs?.get(t);
     if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
+    applyMeasuredAqi(fc, snap, t, day);
     fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same minimums as live ones
     if (snap.pastAlerts) {
       const hz = hailFromAlerts(snap.pastAlerts, t, 'Past NWS alerts');
@@ -588,6 +594,50 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
     hourly: d.hourly,
   }));
+}
+
+/**
+ * The latest measured AQI (AirNow monitors) whose hour ended no more than
+ * AQ_NOW_MAX_AGE_H hours ago, or null.
+ */
+export function measuredAqiNow(snap, now) {
+  if (!snap.aqHourly?.size) return null;
+  let best = null, bestT = -Infinity;
+  for (const [t, r] of snap.aqHourly) {
+    if (t <= now && t > bestT && now - (t + HOUR) <= AQ_NOW_MAX_AGE_H * HOUR) { best = r; bestT = t; }
+  }
+  return best ? { ...best, t: bestT } : null;
+}
+
+/**
+ * A past hour's measured AQI: the monitors' reading for that hour if AirNow
+ * still has it (the last ~26 h), else the day's official daily AQI. Measured
+ * values replace the model's, which badly undersells wildfire smoke.
+ */
+function applyMeasuredAqi(fc, snap, t, day) {
+  const h = snap.aqHourly?.get(t);
+  const d = h ? null : snap.aqDaily?.get(day);
+  const m = h || d;
+  if (!m) return;
+  fc.conditions.aqi = m.aqi;
+  fc.src.aqi = aqiSource(m, h ? 'hour' : 'day');
+}
+
+/**
+ * The forecast's first hours start from what is measured now and ease to the
+ * model's forecast over 12 hours: AQI = model + w × (measured now − model),
+ * w = 1 − hours ahead ÷ 12, only when the measurement is higher. Smoke that is
+ * already here doesn't vanish at the next hour because the model missed it,
+ * while smoke the model expects to arrive is kept.
+ */
+export const AQ_PERSIST_HOURS = 12;
+export function persistMeasuredAqi(c, src, aqNow, hoursAhead) {
+  if (!aqNow || !(hoursAhead < AQ_PERSIST_HOURS)) return;
+  const model = c.aqi ?? 0;
+  if (!(aqNow.aqi > model)) return;
+  const w = 1 - hoursAhead / AQ_PERSIST_HOURS;
+  c.aqi = model + w * (aqNow.aqi - model);
+  src.aqi = `measured now (${aqNow.site}, AQI ${Math.round(aqNow.aqi)}) easing to the forecast over ${AQ_PERSIST_HOURS} h`;
 }
 
 /**
@@ -684,9 +734,11 @@ export function buildReport(snap, now = Date.now()) {
   const hourly = [];
   const dayPeak = new Map(); // day -> { t, r, fc, hours: [index] } of its highest-scoring forecast hour
   const membersByHour = [];
+  const aqNow = measuredAqiNow(snap, now);
   for (let i = 1; i <= OUTLOOK_HOURS; i++) {
     const t = h0 + i * HOUR;
     const fc = forecastConditions(snap, t);
+    persistMeasuredAqi(fc.conditions, fc.src, aqNow, (t - now) / HOUR);
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     const ms = memberScores(snap, fc.conditions, t);
     membersByHour.push(ms);
@@ -771,6 +823,7 @@ export function buildReport(snap, now = Date.now()) {
       label: snap.place?.city ? `${snap.place.city}, ${snap.place.state}` : `${snap.lat.toFixed(3)}, ${snap.lon.toFixed(3)}`,
       office: snap.place?.office || null, station: snap.station || null, timeZone: tz, state: snap.place?.state || null,
       nearestStation: snap.station?.id || snap.stationList?.[0]?.id || null,
+      aqPrefixes: snap.aqPrefixes || [],
     },
     impact, anomaly, hourly, alerts, sources,
     conditions: cur.conditions,
