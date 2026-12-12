@@ -2,7 +2,7 @@
 import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport, scoreDays } from './report.js';
 import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
-import { explainImpactFactor, explainAnomalyFactor, sumLine, shownScore, fixed, MINUS } from './explain.js';
+import { explainImpactFactor, explainAnomalyFactor, explainDayAverage, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
 import { carSummary, carSentence, worthAnnouncing } from './car.js';
@@ -580,17 +580,38 @@ function groupDays(items) {
   return groups;
 }
 
+/**
+ * A day's average: its hourly scores added up and divided by how many there
+ * are. Today's counts the hours already past (scored like history), now, and
+ * the forecast rest of the day; the last day counts the hours the outlook reaches.
+ */
+function outlookDayAverage(g, items, r, tz) {
+  const scores = items.slice(g.first, g.last + 1).map((d) => d.score);
+  let parts = '';
+  if (g.first === 0) {
+    const past = (r.todaySoFar || []).map((x) => x.s);
+    scores.unshift(...past);
+    const fc = g.last - g.first;
+    parts = `${past.length ? `${past.length} already past, ` : ''}now${fc ? ` and ${fc} forecast` : ''}`;
+  } else if (g.last === items.length - 1 && g.last - g.first + 1 < 23) {
+    parts = `the outlook ends at ${timeFmt(items[g.last].t + HOUR, tz, { hour: 'numeric' })}`;
+  }
+  return explainDayAverage(scores, { parts });
+}
+
 function renderDays(items, r) {
   const box = $('days');
   box.textContent = '';
   const groups = groupDays(items);
   for (const g of groups) {
     const p = items[g.peak];
+    const avg = outlookDayAverage(g, items, r, r.location.timeZone);
     const btn = h('button', {
       type: 'button', class: `day band-${p.bandKey}`, 'aria-expanded': String(openDay === g.day), 'aria-controls': 'day-detail',
-      'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}. Show why.`,
+      'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}${avg ? `; day average ${shown(avg.avg)}` : ''}. Show why.`,
     }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))),
-      dayPlusMinus(g, r) ? h('span', { class: 'day-pm' }, `±${dayPlusMinus(g, r)}`) : null);
+      dayPlusMinus(g, r) ? h('span', { class: 'day-pm' }, `±${dayPlusMinus(g, r)}`) : null,
+      avg ? h('span', { class: 'day-avg', title: 'Day average' }, `avg ${shown(avg.avg)}`) : null);
     btn.addEventListener('click', () => {
       openDay = openDay === g.day ? null : g.day;
       box.querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -643,6 +664,8 @@ function renderDayDetail(g, items, r) {
   const split = BANDS.filter((b) => counts.has(b.key)).reverse().map((b) => `${b.label} ${counts.get(b.key)} h`).join(' · ');
   const low = Math.min(...items.slice(g.first, g.last + 1).map((d) => d.score));
   panel.append(h('p', { class: 'day-split' }, `${split}. Lowest ${shown(low)}.`));
+  const avg = outlookDayAverage(g, items, r, tz);
+  if (avg) panel.append(dayAverageLine(avg));
   const dayInfo = (r.days || []).find((d) => d.day === g.day);
   if (!isNow && dayInfo?.range) {
     const rg = dayInfo.range;
@@ -822,7 +845,7 @@ function renderFsHistory() {
     describe: ({ start, end }) => ({
       title: timeFmt(Date.parse(`${e.day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'short', day: 'numeric' }),
       sub: start === 0 && end === items.length
-        ? `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt} · low ${shown(e.low.score)} at ${d.lowAt}`
+        ? `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)}` : ''} · low ${shown(e.low.score)} at ${d.lowAt}`
         : zoomedNote(items[start].hourLabel, items[end - 1].hourLabel),
     }),
   }, 0, items.length, peakIdx);
@@ -1020,6 +1043,7 @@ function slimDay(d) {
     day: d.day, hours: d.hours, counts: d.counts, slim: true,
     peak: { t: d.peak.t, score: round1(d.peak.score), raw: d.peak.raw != null ? round1(d.peak.raw) : undefined, band: d.peak.band, top, floor: d.peak.floor || undefined },
     low: { t: d.low.t, score: round1(d.low.score), band: d.low.band },
+    avg: d.avg != null ? round1(d.avg) : undefined,
     alerts: d.alerts?.length ? d.alerts : undefined,
     reports: d.reports?.length ? d.reports : undefined,
     hourlyS: d.hourly?.length
@@ -1057,6 +1081,7 @@ function historyItem(e, tz) {
     // the year shows when it isn't this year (old looked-up days, last December in January)
     longLabel: at(e.day, { weekday: 'short', month: 'short', day: 'numeric', ...(e.day.slice(0, 4) !== String(new Date().getFullYear()) ? { year: 'numeric' } : {}) }),
     peak: e.peak.score, low: e.low.score, bandKey: band.key, bandLabel: band.label,
+    avg: explainDayAverage(entryScores(e))?.avg ?? e.avg ?? null,
     peakAt: timeFmt(e.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(e.low.t, tz, { hour: 'numeric' }), top,
   };
 }
@@ -1103,6 +1128,7 @@ function renderHistory(r) {
   for (const d of [...historyAll].reverse()) {
     tb.append(h('tr', {}, h('td', {}, d.longLabel),
       h('td', {}, `${fmt(d.peak, 1)} ${d.bandLabel}, ${d.peakAt}`),
+      h('td', {}, d.avg != null ? `${fmt(d.avg, 1)} ${bandFor(d.avg).label}` : '—'),
       h('td', {}, `${fmt(d.low, 1)}, ${d.lowAt}`)));
   }
 }
@@ -1115,6 +1141,16 @@ function renderHistoryDetail(d, tz) {
       $('history-chart').querySelectorAll('.hbar.active').forEach((b) => b.classList.remove('active'));
     },
   });
+}
+
+/** "Day average 12 (Calm): the 24 hourly scores add up to …" with the average's band colour. */
+function dayAverageLine(avg) {
+  return h('p', { class: `day-avg-line band-${avg.band.key}` }, h('span', { class: 'swatch' }), avg.text);
+}
+
+/** A saved day's hourly scores (full or compact record). */
+function entryScores(e) {
+  return e.hourly?.length ? e.hourly.map((x) => x.s) : e.hourlyS?.s || [];
 }
 
 /**
@@ -1132,10 +1168,12 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
     h('div', {},
       h('div', { class: 'day-title' }, `${d.longLabel}: ${shown(e.peak.score)} `,
         h('span', { class: `band-label band-${d.bandKey}` }, h('span', { class: 'swatch' }), h('span', { class: 'txt' }, d.bandLabel))),
-      h('div', { class: 'muted' }, `Peak ${shown(e.peak.score)} at ${d.peakAt} · low ${shown(e.low.score)} (${lowBand.label}) at ${d.lowAt}`)),
+      h('div', { class: 'muted' }, `Peak ${shown(e.peak.score)} at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)}` : ''} · low ${shown(e.low.score)} (${lowBand.label}) at ${d.lowAt}`)),
     close));
   const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
   if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
+  const avg = explainDayAverage(entryScores(e));
+  if (avg) panel.append(dayAverageLine(avg));
   if (e.alerts?.length) {
     const span = (a) => `${timeFmt(Date.parse(a.onset), tz, { hour: 'numeric', minute: '2-digit' })}–${timeFmt(Date.parse(a.ends), tz, { hour: 'numeric', minute: '2-digit' })}`;
     panel.append(h('p', { class: 'day-alerts' }, h('strong', {}, 'NWS alerts that day: '),
@@ -1278,12 +1316,13 @@ async function exportHistoryCsv() {
   const tz = r.location.timeZone;
   const q = (v) => `"${String(v).replace(/"/g, '""')}"`;
   const timeOf = (t) => timeFmt(t, tz, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
-  const rows = [['date', 'peak', 'peak_band', 'peak_time', 'low', 'low_band', 'low_time',
+  const rows = [['date', 'peak', 'peak_band', 'peak_time', 'day_average', 'day_average_band', 'low', 'low_band', 'low_time',
     ...BANDS.map((b) => `hours_${b.key}`), 'top_factors_at_peak'].join(',')];
   for (const d of historyAll) {
     const e = d.entry;
     const lowBand = BANDS.find((b) => b.key === e.low.band)?.label || '';
-    rows.push([e.day, fmt(e.peak.score, 1), d.bandLabel, timeOf(e.peak.t), fmt(e.low.score, 1), lowBand, timeOf(e.low.t),
+    rows.push([e.day, fmt(e.peak.score, 1), d.bandLabel, timeOf(e.peak.t),
+      d.avg != null ? fmt(d.avg, 1) : '', d.avg != null ? bandFor(d.avg).label : '', fmt(e.low.score, 1), lowBand, timeOf(e.low.t),
       ...BANDS.map((b) => e.counts?.[b.key] || 0),
       q(d.top.map((f) => `${f.label} ${fmt(f.points, 1)}`).join('; '))].join(','));
   }

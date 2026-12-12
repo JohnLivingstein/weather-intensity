@@ -276,7 +276,7 @@ export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, 
 
   const svg = el('svg', {
     viewBox: `0 0 ${W} ${H}`, role: 'group', tabindex: '0',
-    'aria-label': `Daily low to peak Impact Score for the past ${n} days, axis 0 to ${yMax}. Use the arrow keys to pick a day.`,
+    'aria-label': `Daily low to peak Impact Score for the past ${n} days, with a line at each day's average, axis 0 to ${yMax}. Use the arrow keys to pick a day.`,
   });
   const defs = el('defs');
   const pat = el('pattern', { id: 'wi-hazard-h', patternUnits: 'userSpaceOnUse', width: 8, height: 8, patternTransform: 'rotate(45)' });
@@ -319,6 +319,11 @@ export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, 
     const r = thin ? 0 : Math.min(3, bw / 2);
     const bar = el('rect', { class: `hbar band-${d.bandKey}`, x: x.toFixed(2), y: top.toFixed(2), width: w.toFixed(2), height: (bottom - top).toFixed(2), rx: r, ry: r });
     svg.append(bar);
+    // the day average: a short line across the bar
+    if (d.avg != null && !thin) {
+      const ya = Math.min(bottom, Math.max(top, y(d.avg))).toFixed(2);
+      svg.append(el('line', { class: 'avg-tick', x1: (x - 1.5).toFixed(2), x2: (x + w + 1.5).toFixed(2), y1: ya, y2: ya }));
+    }
     const text = labelAt(d, i);
     if (text) {
       const t = el('text', { class: 'axis-label', x: xOf(i) + slot / 2, y: H - 6, 'text-anchor': 'middle' });
@@ -348,7 +353,7 @@ export function renderRangeChart(host, tip, days, { onSelect, fixedTip = false, 
     head.append(key, document.createTextNode(`${d.bandLabel} · ${fixedTip ? d.label : d.longLabel}`)); // short date where space is tight
     const sub = document.createElement('div');
     sub.className = 'tip-sub';
-    sub.textContent = `Peak ${d.peakAt} · low ${Math.floor(d.low)} at ${d.lowAt}`;
+    sub.textContent = `Peak ${d.peakAt}${d.avg != null ? ` · avg ${Math.floor(d.avg + 1e-9)}` : ''} · low ${Math.floor(d.low)} at ${d.lowAt}`;
     main.append(v, head, sub);
     if (fixedTip) {
       // why the day peaked: its peak hour's biggest factors (name may shorten; points always show)

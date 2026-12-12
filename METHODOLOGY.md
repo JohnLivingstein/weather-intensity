@@ -363,6 +363,26 @@ None of these is clamped in the code. The formula is still the straight line. Th
 
 ---
 
+### 2.10 A day's score is its peak; the day average sits beside it
+
+A day's score is its worst hour, so a day with three hours of dense fog at dawn and calm the rest of the time reads the same as a day that is rough from start to finish. The **day average** tells them apart. It changes no score:
+
+```
+day average = (sum of the day's hourly Impact Scores) ÷ (number of hours)
+```
+
+On a whole day that is the 24 hourly scores ÷ 24.
+
+| Day | Peak | 24 hours add up to | Day average |
+|---|---:|---:|---:|
+| Dense fog (0.1 mi) from 6 to 9 AM, calm otherwise | 43.5 | 227.7 | **9.5** |
+| 30 mph wind, 50 mph gusts all day | 44.1 | 1058.9 | **44.1** |
+
+- **Where it shows:** under each day's tile in the 7-day outlook ("avg 9"), in each day's panel with its arithmetic, as a line across each bar of the history chart, in the history list, and in the CSV export (`day_average`).
+- **Today** counts the hours already past (scored the way history is, from the station and the model's record of the past), the current hour (the "now" score) and the forecast hours left.
+- **Days with missing hours** (a past day with a gap in its record, or the last outlook day, which ends 168 hours from now) divide by the hours they have, and the panel says so. Days with a daylight-saving change have 23 or 25 hours.
+- **Saved days** already keep their 24 hourly scores, so the average appears for every day saved on the phone without a rebuild.
+
 ## 3. Anomaly Score
 
 ### 3.1 The formula
@@ -660,7 +680,7 @@ Where the runs agree, the forecast is solid; where they scatter, it isn't. All f
 
 **History: every day's peak and low**
 
-The app rebuilds past days hour by hour and scores every hour with the same formula, so a day is recorded even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, and its hours per band.
+The app rebuilds past days hour by hour and scores every hour with the same formula, so a day is recorded even if you never opened the app that day. Each day keeps its peak with the full factor breakdown, its low, its day average (§2.10), and its hours per band.
 
 - **Sources, in order of trust:**
   1. **What the nearest weather station measured**, for every hour it has: temperature, humidity, wind, gusts, visibility, rain-gauge amount, reported precipitation type and intensity, thunder, pressure and clouds. These come from the Iowa Environmental Mesonet (IEM) archive of airport reports.

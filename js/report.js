@@ -477,11 +477,6 @@ export const dayKeyOf = (t, tz) => { const p = localParts(t, tz); return `${p.y}
  * formula. Past alerts aren't available, so history has no alert floors.
  */
 /**
- * Score every hour from fromT to toT with the same formula and summarise each
- * local day: peak (with full breakdown), low, hours per band, and a compact
- * hourly record. Used for history and for looking up any past date.
- */
-/**
  * Lay what the station measured in hour t over the model's conditions: the
  * station wins for everything it reports. No gust reported means no gusts.
  * Measured "no rain" beats the model's rain; a station without a rain gauge
@@ -534,7 +529,13 @@ function applyPastObs(fc, ob, prevOb, label) {
   }
 }
 
-export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for this hour.', beforeDay = null } = {}) {
+/**
+ * Score every hour from fromT to toT with the same formula and summarise each
+ * local day: peak (with full breakdown), low, day average, hours per band, and
+ * a compact hourly record. Used for history and for looking up any past date.
+ * Days with fewer than minHours scored hours are dropped.
+ */
+export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for this hour.', beforeDay = null, minHours = 20 } = {}) {
   const days = new Map();
   const obsLabel = snap.pastObsStation ? `Station ${snap.pastObsStation} (measured)` : 'Station (measured)';
   for (let t = Math.ceil(fromT / HOUR) * HOUR; t < toT; t += HOUR) {
@@ -553,9 +554,10 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     if (fc.conditions.stormReports) fc.src.stormReports = SOURCE_NAMES.stormReports;
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     if (r.missing.includes('thermal')) continue; // no data for this hour
-    if (!days.has(day)) days.set(day, { day, n: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
+    if (!days.has(day)) days.set(day, { day, n: 0, sum: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
     const d = days.get(day);
     d.n++;
+    d.sum += r.score;
     d.last = t;
     if (ob) d.measured++;
     // Compact hourly record (for zooming into a day): time, score, band, top 3 factors as [key, points].
@@ -569,8 +571,9 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     if (!d.peak || r.score > d.peak.r.score) d.peak = { t, r, fc };
     if (!d.low || r.score < d.low.score) d.low = { t, score: r.score, band: r.band.key };
   }
-  return [...days.values()].filter((d) => d.n >= 20).map((d) => ({
+  return [...days.values()].filter((d) => d.n >= minHours).map((d) => ({
     day: d.day, hours: d.n, counts: d.counts, measuredHours: d.measured,
+    avg: dayAverage(d.sum, d.n), // every hour's score added up ÷ the number of hours (24 on a whole day)
     // NWS watches, warnings and advisories that covered any part of the day
     alerts: (snap.pastAlerts || []).filter((a) => Date.parse(a.onset) < d.last + HOUR && Date.parse(a.ends) > d.first)
       .map((a) => ({ event: a.event, onset: a.onset, ends: a.ends })),
@@ -585,6 +588,50 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
     hourly: d.hourly,
   }));
+}
+
+/**
+ * The day average: all of a day's hourly scores added up and divided by how
+ * many there are (24 on a whole day). It sits beside the peak and changes no
+ * score: a day of dense morning fog and calm afternoon peaks high but averages
+ * low, while a day rough from start to finish averages close to its peak.
+ */
+export function dayAverage(sum, hours) {
+  return hours > 0 ? sum / hours : null;
+}
+
+/**
+ * Today's whole hours before the current one, scored the way history is
+ * (station measurements over the model's record of the past), for today's
+ * day average. [{ t, s }], oldest first.
+ */
+function todaySoFar(snap, now, tz) {
+  const h0 = Math.floor(now / HOUR) * HOUR;
+  const today = dayKeyOf(now, tz);
+  let first = h0;
+  while (first - HOUR > h0 - 25 * HOUR && dayKeyOf(first - HOUR, tz) === today) first -= HOUR;
+  if (first === h0) return [];
+  // earlier hours fall under the alerts in effect now as well as the archived ones
+  const alerts = [...(snap.pastAlerts || []), ...(snap.alerts || [])];
+  const d = scoreDays({ ...snap, pastAlerts: alerts }, tz, first, h0, { minHours: 1 })[0];
+  return d ? d.hourly.map((x) => ({ t: x.t, s: x.s })) : [];
+}
+
+/**
+ * Each day's average over the hours the app has for it: today's earlier hours,
+ * the current hour (now) and the forecast hours. [{ day, avg, sum, hours, pastHours }]
+ */
+function dayAverages(past, nowScore, nowDay, hourly) {
+  const by = new Map();
+  const add = (day, s, isPast = false) => {
+    const a = by.get(day) || { day, sum: 0, hours: 0, pastHours: 0 };
+    a.sum += s; a.hours++; if (isPast) a.pastHours++;
+    by.set(day, a);
+  };
+  for (const x of past) add(nowDay, x.s, true);
+  if (Number.isFinite(nowScore)) add(nowDay, nowScore);
+  for (const x of hourly) add(x.day, x.score);
+  return [...by.values()].map((a) => ({ ...a, avg: dayAverage(a.sum, a.hours) }));
 }
 
 /**
@@ -710,9 +757,13 @@ export function buildReport(snap, now = Date.now()) {
     error: snap.errors?.[k] || ((k === 'grid' || k === 'obs') ? snap.errors?.nws : null) || null,
   }));
 
+  const past = todaySoFar(snap, now, tz);
+
   return {
     version: 1,
     days,
+    dayAverages: dayAverages(past, impact.score, dayKeyOf(now, tz), hourly),
+    todaySoFar: past,
     history: buildHistory(snap, now, tz),
     generatedAt: now,
     location: {

@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, RARITY_P, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, fmt } from './scoring.js';
 
 export const MINUS = '−';
 
@@ -346,4 +346,22 @@ export function sumLine(pointsList, total) {
 /** The whole number the app shows: rounded down, so it never crosses into the next band. */
 export function shownScore(x) {
   return Math.floor(x + 1e-9);
+}
+
+/**
+ * The day average with its arithmetic, e.g. "Day average 12 (Calm): the 24
+ * hourly scores add up to 290.4, and 290.4 ÷ 24 = 12.1." `scores` are the
+ * day's hourly scores; `parts` (optional) says where they came from.
+ */
+export function explainDayAverage(scores, { parts = '' } = {}) {
+  const list = (scores || []).filter(Number.isFinite);
+  if (!list.length) return null;
+  const sum = list.reduce((a, b) => a + b, 0), n = list.length, avg = sum / n;
+  const band = bandFor(avg);
+  const whole = n === 24 ? 'the 24 hourly scores' : `the ${n} hourly scores${parts ? '' : ' it has'}`;
+  return {
+    avg, sum, hours: n, band,
+    text: `Day average ${shownScore(avg)} (${band.label}): ${whole}${parts ? ` (${parts})` : ''} add up to ${fixed(sum, 1)}, `
+      + `and ${fixed(sum, 1)} ÷ ${n} = ${fixed(avg, 1)}. It sits beside the peak and changes no score.`,
+  };
 }

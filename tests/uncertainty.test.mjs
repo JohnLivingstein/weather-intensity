@@ -167,3 +167,58 @@ test('outlook hours mark visibility estimated from the precipitation rate', asyn
   assert.ok(last.missing.includes('visibility') && !last.estimated, 'dry hours past day 2 stay unforecast');
   assert.ok(!r.hourly[10].estimated && !r.hourly[10].missing.includes('visibility'), 'the model\'s visibility is used in the first 2 days');
 });
+
+test('day average: each day\'s hourly scores added up and divided by the hours; scores unchanged', async () => {
+  const { buildReport, dayKeyOf } = await import('../js/report.js');
+  const { explainDayAverage } = await import('../js/explain.js');
+  const H = 3600e3;
+  const now = Date.parse('2026-12-11T17:30:00Z'); // 17:30 UTC; the report's time zone is UTC
+  const times = []; for (let k = -48; k <= 200; k++) times.push(Date.parse('2026-12-11T00:00:00Z') + k * H);
+  const series = (v) => times.map(() => v);
+  // dense fog from 6 to 9 am tomorrow (hours starting 06:00–08:00), calm otherwise
+  const fog = (x) => x >= Date.parse('2026-12-12T06:00:00Z') && x < Date.parse('2026-12-12T09:00:00Z');
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(40), relative_humidity_2m: series(80), dew_point_2m: series(34), wind_speed_10m: series(5),
+    wind_gusts_10m: series(8), precipitation: series(0), snowfall: series(0), visibility: times.map((x) => (fog(x) ? 0.1 : 10)),
+    cloud_cover: series(50), pressure_msl: series(1015), weather_code: series(3),
+  };
+  const r = buildReport({ lat: 43.6, lon: -83.6, fetchedAt: now, timeZone: 'UTC', om, aq: null, grid: null, obs: null, obsList: [], alerts: [], ens: null, errors: {}, climo: null }, now);
+  const tomorrow = r.dayAverages.find((d) => d.day === '2026-12-12');
+  const hrs = r.hourly.filter((x) => x.day === '2026-12-12');
+  assert.equal(tomorrow.hours, 24);
+  const sum = hrs.reduce((a, x) => a + x.score, 0);
+  assert.ok(Math.abs(tomorrow.avg - sum / 24) < 1e-9, 'sum of the 24 hours ÷ 24');
+  const peak = Math.max(...hrs.map((x) => x.score));
+  assert.ok(peak >= 40, `dense fog peaks at Dense Fog Advisory level (${peak})`);
+  assert.ok(tomorrow.avg < peak / 2, `a few foggy hours in a calm day average far below the peak (${tomorrow.avg.toFixed(1)} vs ${peak.toFixed(1)})`);
+  assert.equal(r.days.find((d) => d.day === '2026-12-12').score, peak, 'the day\'s score is still its peak');
+  // today: 17 hours already past (00:00–16:00), now (17:00) and 6 forecast hours (18:00–23:00)
+  assert.equal(r.todaySoFar.length, 17);
+  assert.ok(r.todaySoFar.every((x) => dayKeyOf(x.t, 'UTC') === '2026-12-11'));
+  const today = r.dayAverages.find((d) => d.day === '2026-12-11');
+  assert.equal(today.hours, 24);
+  assert.equal(today.pastHours, 17);
+  // the explanation does the same arithmetic
+  const ex = explainDayAverage(hrs.map((x) => x.score));
+  assert.ok(Math.abs(ex.avg - tomorrow.avg) < 1e-9);
+  assert.match(ex.text, /^Day average \d+ \(\w+\): the 24 hourly scores add up to [\d.]+, and [\d.]+ ÷ 24 = [\d.]+\./);
+  assert.equal(explainDayAverage([]), null);
+});
+
+test('past days carry their day average', async () => {
+  const { scoreDays } = await import('../js/report.js');
+  const H = 3600e3;
+  const times = []; for (let k = 0; k < 48; k++) times.push(Date.parse('2026-12-01T00:00:00Z') + k * H);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: times.map((_, i) => (i % 24 < 12 ? 10 : 40)), relative_humidity_2m: times.map(() => 70), dew_point_2m: times.map(() => 5),
+    wind_speed_10m: times.map(() => 10), wind_gusts_10m: times.map(() => 15), precipitation: times.map(() => 0), snowfall: times.map(() => 0),
+    visibility: times.map(() => 10), cloud_cover: times.map(() => 50), pressure_msl: times.map(() => 1015), weather_code: times.map(() => 3),
+  };
+  const [d] = scoreDays({ om, aq: null, grid: null, alerts: [], fetchedAt: times[47] + H }, 'UTC', times[0], times[0] + 24 * H);
+  assert.equal(d.hours, 24);
+  const mean = d.hourly.reduce((a, x) => a + x.s, 0) / 24;
+  assert.ok(Math.abs(d.avg - mean) < 0.06, 'matches the hourly record (rounded to 0.1)');
+  assert.ok(d.avg < d.peak.score && d.avg > d.low.score);
+});
