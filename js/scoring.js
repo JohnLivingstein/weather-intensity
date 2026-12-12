@@ -152,6 +152,25 @@ export const THERMAL = {
   heatReferenceF: 105,      // NWS Extreme Heat Warning heat index (Great Lakes offices)
 };
 export const PRECIP_REFERENCE_IN_HR = 0.30; // NWS/AMS "heavy rain" rate
+// Wind is scored on speed squared, like hail on size squared: the force wind puts
+// on a wall (what building codes design for) grows with the square of its speed,
+// so a 231 mph gust pushes about 16× as hard as a 58 mph one. The benchmarks are
+// the same NWS criteria as before: 58 mph gusts and 40 mph sustained still earn
+// exactly the full weight.
+export const WIND = {
+  gust: { onsetMph: 15, referenceMph: 58 },      // NWS High Wind Warning / severe-thunderstorm gust
+  sustained: { onsetMph: 10, referenceMph: 40 }, // NWS High Wind Warning sustained
+};
+/** A wind factor's measure: speed² against onset² and reference² (mph). */
+function windMeasure(mph, { onsetMph, referenceMph }) {
+  const v = Math.max(0, mph);
+  return {
+    value: v * v, onset: onsetMph ** 2, reference: referenceMph ** 2,
+    display: `${fmt(mph, 0)} mph`,
+    scaleNote: `onset ${onsetMph} → severe ${referenceMph} mph, scored on speed² (wind force)`,
+    speedMph: v,
+  };
+}
 // Hail is scored on the stone's size squared: damage climbs much faster than
 // width (a 2 in stone carries about 16× the energy of a 1 in one), and size²
 // is the middle ground that keeps softball hail below a hurricane eyewall.
@@ -209,20 +228,20 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'gust', label: 'Wind gusts', weight: 8, unit: 'mph',
+    key: 'gust', label: 'Wind gusts', weight: 8, unit: 'mph² (speed squared)',
     inputs: ['gustMph'],
     measure(c) {
       const g = c.gustMph ?? c.windMph;
       if (g == null) return null;
-      return { value: g, onset: 15, reference: 58, display: `${fmt(g, 0)} mph`, scaleNote: 'onset 15 → severe 58 mph' };
+      return windMeasure(g, WIND.gust);
     },
   },
   {
-    key: 'wind', label: 'Sustained wind', weight: 5, unit: 'mph',
+    key: 'wind', label: 'Sustained wind', weight: 5, unit: 'mph² (speed squared)',
     inputs: ['windMph'],
     measure(c) {
       if (c.windMph == null) return null;
-      return { value: c.windMph, onset: 10, reference: 40, display: `${fmt(c.windMph, 0)} mph`, scaleNote: 'onset 10 → severe 40 mph' };
+      return windMeasure(c.windMph, WIND.sustained);
     },
   },
   {
@@ -671,7 +690,7 @@ export function computeImpact(c, opts = {}) {
       key: f.key, label: f.label, weight: f.weight, unit: f.unit, missing: false,
       value: m.value, onset: m.onset, reference: m.reference, s, points: f.weight * s,
       display: m.display, scaleNote: m.scaleNote, precipType: m.precipType, multiplier: m.multiplier,
-      precipIn: m.precipIn, asRainIn: m.asRainIn, precipTerms: m.precipTerms, hailIn: m.hailIn,
+      precipIn: m.precipIn, asRainIn: m.asRainIn, precipTerms: m.precipTerms, hailIn: m.hailIn, speedMph: m.speedMph,
     };
   });
   // Combination bonuses on top of the single factors.

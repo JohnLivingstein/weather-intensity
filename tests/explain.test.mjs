@@ -40,7 +40,7 @@ test('a factor below its onset says why it adds 0', () => {
   const f = computeImpact(SCENARIOS.mildSunny.conditions).factors.find((x) => x.key === 'gust');
   const x = explainImpactFactor(f);
   assert.equal(x.status, 'zero');
-  assert.match(step(x, 'Share of the way').text, /\(10 − 15\) ÷ \(58 − 15\) = −5 ÷ 43 = −0\.116, below where it starts, so s = 0/);
+  assert.match(step(x, 'Share of the way').text, /\(100 − 225\) ÷ \(3364 − 225\) = −125 ÷ 3139 = −0\.040, below where it starts, so s = 0/);
   assert.match(x.verdict, /adds 0 points/);
 });
 
@@ -138,6 +138,26 @@ test('storm reports nearby show units × closeness for each report', async () =>
   assert.equal(x.steps[0].text, '2 units × closeness (1 − 2 ÷ 5 = 0.6) = 1.2');
   assert.equal(x.steps[1].text, '1 units × closeness (1 − 3 ÷ 15 = 0.8) = 0.8');
   assert.equal(step(x, 'Points').text, `20 × ${num(row.s, 3)} units = ${fixed(row.points, 2)}`);
+});
+
+test('wind working shows the speed squared against the squared benchmarks', () => {
+  const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, gustMph: 231 }).factors.find((x) => x.key === 'gust');
+  const x = explainImpactFactor(f);
+  assert.equal(step(x, 'Now').text, '231 mph, scored on speed² (wind force): 231 × 231 = 53361');
+  assert.equal(step(x, 'Starts counting at').text, '15 mph: speed² = 225');
+  assert.equal(step(x, 'Severe').text, '58 mph (NWS High Wind Warning): speed² = 3364');
+  assert.equal(step(x, 'Share of the way').text, '(53361 − 225) ÷ (3364 − 225) = 53136 ÷ 3139 = 16.928');
+  assert.deepEqual([x.scale.start, x.scale.severe], ['15 mph', '58 mph']);
+  // a station gust converted from knots keeps enough places to check by hand
+  const kt = computeImpact({ ...SCENARIOS.mildSunny.conditions, windMph: 27 * 1.1507794 }).factors.find((y) => y.key === 'wind');
+  assert.equal(step(explainImpactFactor(kt), 'Now').text, '31.07 mph, scored on speed² (wind force): 31.07 × 31.07 = 965.4');
+});
+
+test('a wind row saved before version 31 is explained in plain mph, as it was scored', () => {
+  const x = explainImpactFactor({ key: 'gust', label: 'Wind gusts', weight: 8, points: 3.72, s: 0.465, display: '35 mph',
+    value: 35, onset: 15, reference: 58, scaleNote: 'onset 15 → severe 58 mph' });
+  assert.equal(step(x, 'Now').text, '35 mph');
+  assert.equal(step(x, 'Share of the way').text, '(35 − 15) ÷ (58 − 15) = 20 ÷ 43 = 0.465');
 });
 
 test('a day saved before the step-by-step view still explains itself without fake working', () => {

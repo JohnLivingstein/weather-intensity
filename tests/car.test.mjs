@@ -45,10 +45,10 @@ test('what it says out loud', () => {
     alerts: [{ event: 'Severe Thunderstorm Warning', activeNow: true, ends: '2026-12-14T19:15:00Z' }],
   }), { now });
   assert.equal(carSentence(rising, timeText),
-    'Weather intensity 51, Rough. Severe Thunderstorm Warning until 19:15. Rising to 80, Severe, by 21:00.');
+    'Weather intensity 50, Rough. Severe Thunderstorm Warning until 19:15. Rising to 80, Severe, by 21:00.');
 
   const steady = carSummary(report('blizzard', { hourly: hours([88, 87, 85, 80, 79, 75]) }), { now });
-  assert.equal(carSentence(steady, timeText), 'Weather intensity 95, Severe. Mostly precipitation.');
+  assert.equal(carSentence(steady, timeText), 'Weather intensity 93, Severe. Mostly precipitation.');
 });
 
 test('it speaks up only when the band changes or a new warning takes effect', () => {

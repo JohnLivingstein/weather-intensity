@@ -132,8 +132,6 @@ const LINEAR_CASES = [
   ['thermal', 'feelsLikeF', 55, 7, -1],   // cold side
   ['thermal', 'feelsLikeF', 75, 6, +1],   // heat side
   ['precip', 'precipRateIn', 0, 0.07, +1],
-  ['gust', 'gustMph', 15, 11, +1],
-  ['wind', 'windMph', 10, 8, +1],
   ['visibility', 'visibilityMi', 5, 1.5, -1],
   ['thunder', 'thunderPct', 15, 20, +1],
   ['ice', 'ice12hIn', 0, 0.1, +1],
@@ -157,6 +155,28 @@ for (const [key, field, onset, e, dir] of LINEAR_CASES) {
   });
 }
 
+test('wind is scored on speed²: doubling the excess of speed² over onset² doubles the points', () => {
+  for (const [key, field, onset, ref] of [['gust', 'gustMph', 15, 58], ['wind', 'windMph', 10, 40]]) {
+    const at = (mph) => computeImpact({ ...CALM, [field]: mph });
+    const speed = (excess) => Math.sqrt(onset ** 2 + excess);
+    const one = at(speed(500)), two = at(speed(1000));
+    const p1 = pts(one, key), p2 = pts(two, key);
+    assert.ok(p1 > 0, `${key} should score above onset`);
+    assert.ok(Math.abs(p2 - 2 * p1) < 1e-9, `${key}: ${p1} → ${p2}`);
+    // the benchmarks are unchanged: at onset 0, at the NWS criterion exactly the full weight
+    assert.equal(pts(at(onset), key), 0);
+    assert.ok(Math.abs(pts(at(ref), key) - weight(key)) < 1e-9, `${key} at ${ref} mph = full weight`);
+  }
+  // force grows with speed²: a 231 mph gust is (231² − 15²) ÷ (58² − 15²) ≈ 16.9 times severe, not 5
+  const record = computeImpact({ ...CALM, gustMph: 231 }).factors.find((f) => f.key === 'gust');
+  assert.ok(Math.abs(record.s - (231 ** 2 - 225) / (58 ** 2 - 225)) < 1e-12);
+  assert.equal(record.speedMph, 231);
+  assert.equal(record.display, '231 mph');
+  // below the benchmark it counts a little less than plain mph did, above it more
+  assert.ok(pts(computeImpact({ ...CALM, gustMph: 40 }), 'gust') < 8 * (40 - 15) / 43);
+  assert.ok(pts(computeImpact({ ...CALM, gustMph: 80 }), 'gust') > 8 * (80 - 15) / 43);
+});
+
 test('linear: precipitation doubles for every type, including freezing rain', () => {
   for (const [type, lo] of [['rain', 0.03], ['snow', 0.03], ['sleet', 0.01], ['freezingRain', 0.005]]) {
     const a = pts(computeImpact({ ...CALM, precipRateIn: lo, precipTypes: [type] }), 'precip');
@@ -179,8 +199,8 @@ test('freezing rain and sleet count at their multiplier up to their severe rate,
 });
 
 test('no cap: factors keep climbing far past their severe reference', () => {
-  const at3x = pts(computeImpact({ ...CALM, gustMph: 15 + 3 * (58 - 15) }), 'gust');
-  assert.ok(Math.abs(at3x - 3 * weight('gust')) < 1e-9, 'gust at 3× reference excess = 3× weight');
+  const at3x = pts(computeImpact({ ...CALM, gustMph: Math.sqrt(15 ** 2 + 3 * (58 ** 2 - 15 ** 2)) }), 'gust');
+  assert.ok(Math.abs(at3x - 3 * weight('gust')) < 1e-9, 'gust at 3× the reference excess of speed² = 3× weight');
   const at10x = pts(computeImpact({ ...CALM, precipRateIn: 3.0, precipTypes: ['rain'] }), 'precip');
   assert.ok(Math.abs(at10x - 10 * weight('precip')) < 1e-9, '3 in/hr of rain = 10 × the precipitation weight');
   assert.equal(linearScale(1000, 0, 1), 1000);
@@ -234,8 +254,8 @@ test('bands: Calm, Noticeable, Rough, Severe, Extreme, then Violent, Destructive
 });
 
 test('the sample storms land in the new upper tiers', () => {
-  assert.equal(impact('historicBlizzard').band.label, 'Violent');   // ~186 with the blowing-snow bonus
-  assert.equal(impact('hurricane').band.label, 'Destructive');      // ~248
+  assert.equal(impact('historicBlizzard').band.label, 'Violent');   // ~160 with the blowing-snow bonus
+  assert.equal(impact('hurricane').band.label, 'Catastrophic');     // ~306: 140 mph gusts scored on speed²
 });
 
 /* ---------------- Hail ---------------- */
@@ -297,18 +317,19 @@ test('combination bonuses: wind and snow together score more than wind + snow ap
   assert.ok(bonus.points > 0);
   assert.ok(Math.abs(together.raw - (apart + bonus.points)) < 1e-9, 'together = apart + the bonus');
   // bonus = weight × s_gust × the larger of s_snowfall and s_new_snow (adding both counted the same snow twice)
-  const sGust = (40 - 15) / (58 - 15), sSnow = Math.max((0.08 * 6) / 0.30, 10 / 6);
+  const sGust = (40 ** 2 - 15 ** 2) / (58 ** 2 - 15 ** 2), sSnow = Math.max((0.08 * 6) / 0.30, 10 / 6);
   assert.ok(Math.abs(bonus.points - 10 * sGust * sSnow) < 1e-9);
 });
 
 test('combination bonuses stay linear in each hazard when the other is held fixed', () => {
   const base = { ...CALM, precipRateIn: 0.05, precipTypes: ['snow'] };
-  const g = (excess) => combo(computeImpact({ ...base, gustMph: 15 + excess }), 'blowingSnow').points;
-  assert.ok(Math.abs(g(20) - 2 * g(10)) < 1e-9, 'double the gust excess, double the bonus');
+  // gusts are scored on speed², so the bonus is a straight line in the excess of speed² over 15²
+  const g = (excess) => combo(computeImpact({ ...base, gustMph: Math.sqrt(15 ** 2 + excess) }), 'blowingSnow').points;
+  assert.ok(Math.abs(g(1000) - 2 * g(500)) < 1e-9, 'double the gust excess, double the bonus');
   const r = (rate) => combo(computeImpact({ ...CALM, gustMph: 45, precipRateIn: rate, precipTypes: ['snow'] }), 'blowingSnow').points;
   assert.ok(Math.abs(r(0.1) - 2 * r(0.05)) < 1e-9, 'double the snowfall rate, double the bonus');
   // and no cap: far past both benchmarks it keeps growing
-  assert.ok(g(43 * 5) > 10 * 5, 'gusts 5× past severe with steady snow: bonus well past its weight');
+  assert.ok(g((58 ** 2 - 15 ** 2) * 5) > 10 * 5, 'gusts 5× past severe with steady snow: bonus well past its weight');
 });
 
 test('combination bonuses: each pair is wired to the right hazards', () => {

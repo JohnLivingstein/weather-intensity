@@ -9,7 +9,7 @@ The app shows two numbers:
 
 Neither score has an upper limit, and nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh.
 
-- **Every single factor is linear.** It starts at 0 and rises in a straight line as conditions get worse. A factor twice as far past its benchmark scores twice as many points.
+- **Every single factor is linear.** It starts at 0 and rises in a straight line as conditions get worse. A factor twice as far past its benchmark scores twice as many points. Three factors measure a square, because their damage grows with the square: hail by the stone's size² (§2.4.1), and gusts and sustained wind by speed², the wind's force (§2.3.1). Each is still a straight line in that square.
 - **Combination bonuses (§2.6)** add extra points when two hazards hit at once, such as wind with snow. Each bonus multiplies the two factors, so it is still a straight line in either one while the other holds steady. When both worsen together, it grows faster than a straight line, which is the point.
 
 All the formulas, onsets, references and weights below are exactly what the code uses (`js/scoring.js`). The worked examples were printed by the real engine (`node scripts/examples.mjs`).
@@ -41,10 +41,10 @@ The tiers above 100 get wider as they go up (50, 50, 100, then 200 points), so e
 | Band | Example | Anomaly equivalent |
 |---|---|---|
 | Extreme | A thunderstorm with 2 in (hen egg) hail, about 127; the same storm with 1.75 in (golf ball) hail, about 114 | Conditions averaging 3σ from normal |
-| Violent | The 1978 Great Lakes blizzard, about 151; a thunderstorm with 2.75 in (baseball) hail, about 174 | 4.5σ |
-| Destructive | A Category 4 hurricane eyewall, about 248; 4 in (softball) hail, about 287 | 6σ |
-| Catastrophic | | 9σ |
-| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,002 | 15σ |
+| Violent | The 1978 Great Lakes blizzard, about 160; a thunderstorm with 2.75 in (baseball) hail, about 174 | 4.5σ |
+| Destructive | 4 in (softball) hail, about 287; the 231 mph gust on Mt. Washington in 1934, the surface record, about 275 | 6σ |
+| Catastrophic | A Category 4 hurricane eyewall, about 306 | 9σ |
+| Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,060 | 15σ |
 
 The top band, Apocalyptic, is open-ended. In the app it is drawn with red hazard stripes, so it never depends on color alone.
 
@@ -72,6 +72,8 @@ s_i = max( 0, ─────────────────── )
 
 For "lower is worse" factors (visibility), the reference is smaller than the onset. The same formula then automatically grows as visibility drops.
 
+Hail and wind put a square into the same formula: value, onset and reference are all squared (§2.3.1, §2.4.1), so their benchmarks stay exactly where the NWS puts them.
+
 ### 2.2 Adding the factors up
 
 ```
@@ -89,8 +91,8 @@ Each factor contributes `w_i × s_i` **points**, and each bonus `c_k × s_a × s
 | 1 | Feels-like temperature, cold side | °F distance below 65 °F | 10° (55 °F) | 90° (−25 °F wind chill) | NWS Extreme Cold Warning criterion used by Great Lakes offices | 20 |
 | 1 | Feels-like temperature, hot side | °F distance above 65 °F | 10° (75 °F) | 40° (105 °F heat index) | NWS Extreme Heat Warning criterion used by Great Lakes offices | (same 20) |
 | 2 | Precipitation | liquid rate (in/hr) × type multiplier (§2.4) | 0 | 0.30 in/hr rain-equivalent | NWS/AMS definition of *heavy* rain (> 0.30 in/hr) | 18 |
-| 3 | Wind gusts | mph | 15 | 58 | NWS High Wind Warning and severe-thunderstorm gust criterion | 8 |
-| 4 | Sustained wind | mph | 10 | 40 | NWS High Wind Warning sustained criterion | 5 |
+| 3 | Wind gusts | speed squared, mph² (§2.3.1) | 15 mph: 225 | 58 mph: 3,364 | NWS High Wind Warning and severe-thunderstorm gust criterion | 8 |
+| 4 | Sustained wind | speed squared, mph² (§2.3.1) | 10 mph: 100 | 40 mph: 1,600 | NWS High Wind Warning sustained criterion | 5 |
 | 5 | Visibility | miles (lower is worse) | 5 | ¼ | NWS Dense Fog Advisory and Blizzard Warning visibility | 9 |
 | 6 | Thunder | % chance of thunder in this hour | 15 % | 75 % | NWS wording: below 15 % is not mentioned; 75 %+ means thunderstorms are expected | 9 |
 | 7 | Hail | stone size squared, in² (§2.4.1) | ½ in (marble): 0.25 | 1 in (quarter): 1 | NWS severe-thunderstorm hail criterion | 10 |
@@ -106,6 +108,29 @@ Each factor contributes `w_i × s_i` **points**, and each bonus `c_k × s_a × s
 **Snow and ice count what has already come down.** These two factors stand for snow on the roads and ice on trees and lines, so they total the last 12 hours, this hour included. Until v28 the window reached 6 hours ahead, which scored a dry hour Severe two hours before the snow began. The Anomaly Score (§3.3) still compares the 12 hours around now, because its 30-year normals are built that way.
 
 The comfort point is 65 °F. Feels-like uses the official NWS formulas: wind chill when the air temperature is 50 °F or colder and the wind is over 3 mph, heat index when it is 80 °F or warmer, and plain air temperature otherwise.
+
+#### 2.3.1 Wind is scored on speed squared
+
+```
+s_wind = max( 0, (speed² − onset²) ÷ (reference² − onset²) )
+```
+
+The push of the wind on a wall, a tree or a car grows with the square of its speed, and building codes size wind loads with speed². So both wind factors use speed², the way hail uses size². The benchmarks are the same NWS criteria: a 58 mph gust and a 40 mph sustained wind still earn exactly their full weights, 8 and 5.
+
+| Gust | s in plain mph (before v31) | s on speed² (now) | Points now (weight 8) |
+|---|---:|---:|---:|
+| 30 mph | 0.349 | 0.215 | 1.7 |
+| 45 mph | 0.698 | 0.573 | 4.6 |
+| 58 mph (NWS warning) | 1.000 | 1.000 | 8.0 |
+| 70 mph | 1.279 | 1.489 | 11.9 |
+| 100 mph | 1.977 | 3.114 | 24.9 |
+| 150 mph | 3.140 | 7.096 | 56.8 |
+| 231 mph (Mt. Washington, 1934) | 5.023 | 16.928 | 135.4 |
+
+- **Why.** In plain mph, the strongest gust ever measured at the ground, 231 mph on Mt. Washington, NH in 1934 (EF5 strength), counted only 5 times a 58 mph gust although it pushes about 16 times as hard. With about 180 mph sustained, 20 °F and fog, it scored 101 in total, less than a thunderstorm with 2 in hail (127). On speed² it scores **275 (Destructive)**. A Category 4 hurricane eyewall (140 mph gusts, 110 mph sustained) went from 248 to **306 (Catastrophic)**, and Hurricane Camille's landfall (200 mph gusts, 175 mph sustained, 3 in/hr of rain) from 273 to **414**.
+- **Ordinary wind counts a little less.** Below the benchmarks, speed² climbs more slowly than mph. A breezy day with 20 mph wind and 30 mph gusts loses about 2 points; a day of 30 mph wind and 50 mph gusts, held up by its Wind Advisory–level minimum, reads 43.8 instead of 44.1. Real days at the default location moved by 0 to 2 points, except where the wind was strong.
+- **The wind bonuses follow.** Blowing snow, ice + wind and storm winds (§2.6) use the same speed² scale, so they too count more in strong wind and less in a breeze. The 1978 blizzard's blowing-snow bonus went from 38 to 45 points.
+- **Measured-gust storm reports (§2.7) are unchanged:** one unit per 18 mph above 40.
 
 ### 2.4 Precipitation type multipliers
 
@@ -133,9 +158,9 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 
   Each report in the hour still counts at its own typical rate (§5), and the more severe of the two readings is used. This only applies to station gauge totals; forecasts and weather models keep their own snow amounts, and rain and freezing rain are never capped.
 
-  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 101 (Extreme). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
+  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 100 (Extreme). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
 - **Unknown type**: if nothing says what is falling, the app guesses snow at 34 °F or colder and rain above.
-- **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 321 (Catastrophic), 206 of it from the tornado and storm reports.
+- **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 320 (Catastrophic), 206 of it from the tornado and storm reports.
 - **Hail**: the water in a hailstorm is scored here as rain. The stones themselves are scored by the separate Hail factor (§2.4.1).
 
 - **Freezing rain and sleet count at their multiplier only up to their own severe rate** (0.012 and 0.025 in/hr, the rates at which a glaze or pellets make every untreated surface treacherous). Beyond that, extra water adds danger the way heavy snow does (× 6), through more ice on trees and lines, rather than another × 25. Without this, 0.25 in/hr of freezing rain alone scored 415, above an EF5 tornado at your doorstep. Now it scores 144 (Extreme), and 0.10 in/hr, a major ice storm, scores 94 (Severe):
@@ -167,8 +192,8 @@ s_hail = max( 0, (size² − 0.5²) ÷ (1² − 0.5²) )
 - **Why size squared.** Damage climbs much faster than a stone's width: a 2 in stone carries about 16 times the energy of a 1 in stone. Scoring on width alone left 2 in hail barely above a heavy snowstorm. Scoring on energy would put softball hail far above a hurricane eyewall. Size squared sits between the two. The score is still a straight line in size².
 - **Where the size comes from.** First, the largest hail size stated in an NWS alert in effect for your location (Severe Thunderstorm and Tornado Warnings carry a "max hail size"). Second, a station report of hail: the size in its remarks (e.g. `GR 1 3/4`) when given, otherwise ¾ in (penny). Small hail and graupel count as ¼ in, below the onset.
 - **The 7-day chart and past days** use the alerts in effect during each hour (past days read hail sizes from the archive of storm-based warnings). Hail is too local to forecast for a single point, so the forecast grid's "chance of hail" wording is not used.
-- A thunderstorm with 2 in hail scores **126.9 (Extreme)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **93.6 (Severe)**: 9 in in 12 hours is Winter Storm Warning level (example F).
-- **A real day:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 5 miles east. That day used to read 75, the same as the June 10 Tornado Warning day. It now reads **122**, and June 10 reads **113**.
+- A thunderstorm with 2 in hail scores **126.7 (Extreme)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **92.5 (Severe)**: 9 in in 12 hours is Winter Storm Warning level (example F).
+- **A real day:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 5 miles east. That day used to read 75, the same as the June 10 Tornado Warning day. It now reads **115**, and June 10 reads **113**.
 
 ### 2.5 NWS alerts set a minimum, never a cap
 
@@ -197,7 +222,7 @@ The highest minimum is the larger of any alert in effect and any alert the weath
 
 - **Why the weather adds on top.** With a plain minimum, every storm under a Warning read exactly 75 unless its weather alone passed 75, so two very different tornado-warning days showed the same number. Adding a quarter of the weather keeps warned storms apart: two radar-indicated tornado warnings with weather scores of 45 and 77 read 111 and 119.
 - **Tornado Warnings get their own minimums**, read from the warning's tags (past days use the same tags from the Iowa Environmental Mesonet's archive of storm-based warnings). A Tornado Warning means "take shelter now", so it starts in Extreme.
-- An alert only raises the score. If the weather alone is higher than minimum + weather ÷ 4, the weather is the score: the 1978 blizzard scoring 151 stays 151 under a Blizzard Warning.
+- An alert only raises the score. If the weather alone is higher than minimum + weather ÷ 4, the weather is the score: the 1978 blizzard scoring 160 stays 160 under a Blizzard Warning.
 - An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 7-day chart from the hour it begins.
 - **Hourly scores count every alert that overlaps the hour.** The 7-day chart and past days score each hour at its start, so a 40-minute Tornado Warning from 6:07 to 6:45 PM used to fall between two hours and count for neither. It now counts for the 6 PM hour. The score right now uses the alerts in effect right now.
 - Statements (e.g. Special Weather Statement) have no minimum.
@@ -218,7 +243,7 @@ The highest minimum is the larger of any alert in effect and any alert the weath
 
 #### 2.5.1 Weather at an alert's criteria counts as that alert
 
-The single factors are scaled so that 100 means *every* factor at its severe benchmark at once. That leaves one hazard at its warning level with only its own weight: 58 mph gusts scored 14 (Calm), a −25 °F wind chill 22 and a 105 °F heat index 29, unless NWS had issued an alert. Issued alerts hid the gap live, but history before alerts were archived, forecast days before any alert, and missed warnings all undersold wind storms, cold snaps and heat waves. A multiplier on the whole score doesn't fix this: doubling it still leaves the wind storm at 27, while the 1978 blizzard would jump to about 300.
+The single factors are scaled so that 100 means *every* factor at its severe benchmark at once. That leaves one hazard at its warning level with only its own weight: 58 mph gusts scored 14 (Calm), a −25 °F wind chill 21 and a 105 °F heat index 29, unless NWS had issued an alert. Issued alerts hid the gap live, but history before alerts were archived, forecast days before any alert, and missed warnings all undersold wind storms, cold snaps and heat waves. A multiplier on the whole score doesn't fix this: doubling it still leaves the wind storm at 27, while the 1978 blizzard would jump to about 300.
 
 So weather that meets an NWS alert criterion counts as that alert, issued or not: the same minimum and the same quarter of the weather on top.
 
@@ -247,7 +272,7 @@ The criteria are those of the Great Lakes NWS offices, the same ones the severe 
 | Alone, no alert issued | Before | Now |
 |---|---:|---:|
 | 58 mph gusts, 40 mph wind | 13.6 | **78.4** |
-| −25 °F wind chill | 22.0 | **80.5** |
+| −25 °F wind chill | 21.1 | **80.3** |
 | 105 °F heat index | 28.7 | **82.2** |
 | ¼ mi fog | 15.2 | **43.8** |
 | 6 in of snow in the last 12 h, calm | 38.7 | **84.7** |
@@ -255,7 +280,7 @@ The criteria are those of the Great Lakes NWS offices, the same ones the severe 
 | AQI 210 (thick smoke) | 6.9 | **76.7** |
 | AQI 320 (hazardous smoke), 2 mi visibility | 17.0 | **94.2** |
 
-The score's breakdown names the criterion, e.g. "Winter Storm Warning–level snow: minimum 75". One limit: past the criterion, a more extreme version of the same lone hazard adds only a quarter of its extra weather points (−45 °F wind chill scores 82.3 against 80.5 at −25 °F).
+The score's breakdown names the criterion, e.g. "Winter Storm Warning–level snow: minimum 75". One limit: past the criterion, a more extreme version of the same lone hazard adds only a quarter of its extra weather points (−45 °F wind chill scores 82.0 against 80.3 at −25 °F).
 
 ### 2.6 Combination bonuses: hazards that are worse together
 
@@ -277,7 +302,7 @@ bonus = c × s_a × s_b
 How the bonuses behave:
 
 - **Zero unless both hazards are present.** Wind alone, or snow alone, gets no bonus.
-- **Linear in each factor while the other holds steady.** Double the gust excess at a fixed snowfall and the blowing-snow bonus doubles. The unit tests check this.
+- **Linear in each factor while the other holds steady.** Double the gust's excess (in speed², §2.3.1) at a fixed snowfall and the blowing-snow bonus doubles. The unit tests check this.
 - **Faster than a straight line when both worsen together.** With both at 1 (severe), a bonus is worth c points. With both at 2, it is worth 4c. That compounding is the "worse together" effect.
 - **No cap**, same as everything else.
 - **Mixed precipitation:** a rain/snow mix counts its snow toward blowing snow and its rain toward flash flooding.
@@ -320,7 +345,7 @@ closeness = 1 − distance ÷ reach        (1 at your location; reach 5 mi for t
 - **On top of the 100:** these points are added on top of the 14 factors and the combination bonuses, and before the alert minimums.
 - **Examples:**
   - An EF-1 touching down 1 mile away adds 20 × 0.8 × 5 = **80**; 3 miles away, 20 × 0.4 × 5 = **40**.
-  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **186 (Violent)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **185 (Violent)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
 - **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
 
 ### 2.8 Why these weights (and the changes I made)
@@ -376,7 +401,7 @@ On a whole day that is the 24 hourly scores ÷ 24.
 | Day | Peak | 24 hours add up to | Day average |
 |---|---:|---:|---:|
 | Dense fog (0.1 mi) from 6 to 9 AM, calm otherwise | 43.5 | 227.7 | **9.5** |
-| 30 mph wind, 50 mph gusts all day | 44.1 | 1058.9 | **44.1** |
+| 30 mph wind, 50 mph gusts all day | 43.8 | 1050.6 | **43.8** |
 
 - **Where it shows:** under each day's tile in the 7-day outlook ("avg 9"), in each day's panel with its arithmetic, as a line across each bar of the history chart, in the history list, and in the CSV export (`day_average`).
 - **Today** counts the hours already past (scored the way history is, from the station and the model's record of the past), the current hour (the "now" score) and the forecast hours left.
@@ -481,15 +506,15 @@ Each example lists only the factors that scored. Every other factor was below it
 |---|---|---|---:|---:|---:|
 | Feels-like temperature | −12 °F wind chill (77° below 65 °F) | 55 °F → −25 °F | (77−10)/(90−10) = 0.841 | 20 | **16.8** |
 | Precipitation | 0.08 in/hr snow × 6 = 0.48 | 0 → 0.30 | 0.48/0.30 = 1.600 | 18 | **28.8** |
-| Wind gusts | 40 mph | 15 → 58 | 25/43 = 0.581 | 8 | **4.7** |
-| Sustained wind | 30 mph | 10 → 40 | 20/30 = 0.667 | 5 | **3.3** |
+| Wind gusts | 40 mph: 40² = 1600 | 15² → 58² | (1600−225)/(3364−225) = 0.438 | 8 | **3.5** |
+| Sustained wind | 30 mph: 30² = 900 | 10² → 40² | (900−100)/(1600−100) = 0.533 | 5 | **2.7** |
 | Visibility | 0.10 mi | 5 → ¼ | (5−0.1)/(5−0.25) = 1.032 | 9 | **9.3** |
 | New snow (last 12 h) | 10 in | 0 → 6 | 1.667 | 2 | **3.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −4.0 mb | 1 → 6 | 0.600 | 2 | **1.2** |
-| *14 factors* | | | | | *70.4* |
-| **Blowing snow bonus** | gusts 0.581 × snow (larger of 1.600 and 1.667) | 10 × gusts × snow | 0.581 × 1.667 = 0.969 | 10 | **+9.7** |
-| **Impact Score** | | | | | **95.0 — Severe**. The weather alone is 80.1; 10 in of snow in the last 12 h is Winter Storm Warning level: 75 + 80.1 ÷ 4 = 95.0. An issued Blizzard Warning gives the same |
+| *14 factors* | | | | | *68.6* |
+| **Blowing snow bonus** | gusts 0.438 × snow (larger of 1.600 and 1.667) | 10 × gusts × snow | 0.438 × 1.667 = 0.730 | 10 | **+7.3** |
+| **Impact Score** | | | | | **94.0 — Severe**. The weather alone is 75.9; 10 in of snow in the last 12 h is Winter Storm Warning level: 75 + 75.9 ÷ 4 = 94.0. An issued Blizzard Warning gives the same |
 
 #### C. Light freezing rain, otherwise calm: 31 °F, wind 3 mph, 0.04 in/hr freezing rain
 
@@ -512,19 +537,19 @@ The same 0.04 in/hr falling as plain rain at 34 °F scores 14.4 (Calm).
 |---|---|---|---:|---:|---:|
 | Feels-like temperature | −24 °F wind chill (89° below 65 °F) | 55 °F → −25 °F | 0.988 | 20 | **19.8** |
 | Precipitation | 0.15 in/hr snow × 6 = 0.90 | 0 → 0.30 | **3.000** | 18 | **54.0** |
-| Wind gusts | 70 mph | 15 → 58 | **1.279** | 8 | **10.2** |
-| Sustained wind | 50 mph | 10 → 40 | **1.333** | 5 | **6.7** |
+| Wind gusts | 70 mph: 70² = 4900 | 15² → 58² | **1.489** | 8 | **11.9** |
+| Sustained wind | 50 mph: 50² = 2500 | 10² → 40² | **1.600** | 5 | **8.0** |
 | Visibility | 0 mi | 5 → ¼ | 1.053 | 9 | **9.5** |
 | Thunder chance | 20 % (thundersnow) | 15 → 75 | 0.083 | 9 | **0.8** |
 | New snow (last 12 h) | 16 in | 0 → 6 | **2.667** | 2 | **5.3** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −7.0 mb | 1 → 6 | **1.200** | 2 | **2.4** |
-| *14 factors* | | | | | *111.6* |
-| **Blowing snow bonus** | gusts 1.279 × snow (larger of 3.000 and 2.667) | 10 × gusts × snow | **3.837** | 10 | **+38.4** |
-| **Storm winds bonus** | gusts 1.279 × thunder 0.083 | 6 × gusts × thunder | 0.107 | 6 | **+0.6** |
-| **Impact Score** | | | | | **150.6 — Violent** |
+| *14 factors* | | | | | *114.6* |
+| **Blowing snow bonus** | gusts 1.489 × snow (larger of 3.000 and 2.667) | 10 × gusts × snow | **4.468** | 10 | **+44.7** |
+| **Storm winds bonus** | gusts 1.489 × thunder 0.083 | 6 × gusts × thunder | 0.124 | 6 | **+0.7** |
+| **Impact Score** | | | | | **160.0 — Violent** |
 
-The 14 factors alone reach 112, because five of them are past their severe reference (s > 1) and an uncapped scale keeps counting them. Hurricane-force gusts on top of about 2 in/hr of snow plus 16 in of new snow make a near-total whiteout. The blowing-snow bonus multiplies those, adding 38 points. A Category 4 hurricane eyewall in the test suite scores about **248**, including 21 points of storm-wind and flash-flood bonuses.
+The 14 factors alone reach 115, because five of them are past their severe reference (s > 1) and an uncapped scale keeps counting them. Hurricane-force gusts on top of about 2 in/hr of snow plus 16 in of new snow make a near-total whiteout. The blowing-snow bonus multiplies those, adding 45 points. A Category 4 hurricane eyewall in the test suite scores about **306**, including 29 points of storm-wind and flash-flood bonuses.
 
 #### E. Anomaly: a warm, windy, wet December afternoon in mid-Michigan
 
@@ -542,7 +567,7 @@ The normals below are the app's real 1996–2025 values for the fallback locatio
 | Pressure change (3 h) | −5.5 mb | −0.4 ± 2.0 | −2.62 | 0.05 | **4.4** |
 | **Anomaly Score** | | | | | **79.0 — Very unusual** (95.8 before rain and snow were scored by rarity) |
 
-With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Score of only **20.6 (Noticeable)**, or 40 + 20.6 ÷ 4 = 45.2 if NWS issues a Wind Advisory for those gusts. It is very unusual, but not dangerous. That gap is why the app shows both numbers.
+With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Score of only **18.9 (Calm)**, or 40 + 18.9 ÷ 4 = 44.7 if NWS issues a Wind Advisory for those gusts. It is very unusual, but not dangerous. That gap is why the app shows both numbers.
 
 #### F. Heavy snow with no alert: 22 °F, gusts 36 mph, about 1 in/hr of snow, visibility 0.4 mi
 
@@ -550,15 +575,15 @@ With 0.1 in/hr of rain and 4 mi visibility, that same afternoon has an Impact Sc
 |---|---|---|---:|---:|---:|
 | Feels-like temperature | 7 °F wind chill (58° below 65 °F) | 55 °F → −25 °F | 0.602 | 20 | **12.0** |
 | Precipitation | 0.09 in/hr snow × 6 = 0.54 | 0 → 0.30 | 1.800 | 18 | **32.4** |
-| Wind gusts | 36 mph | 15 → 58 | 0.488 | 8 | **3.9** |
-| Sustained wind | 20 mph | 10 → 40 | 0.333 | 5 | **1.7** |
+| Wind gusts | 36 mph: 36² = 1296 | 15² → 58² | 0.341 | 8 | **2.7** |
+| Sustained wind | 20 mph: 20² = 400 | 10² → 40² | 0.200 | 5 | **1.0** |
 | Visibility | 0.4 mi | 5 → ¼ | 0.968 | 9 | **8.7** |
 | New snow (last 12 h) | 9 in | 0 → 6 | 1.500 | 2 | **3.0** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | −3.0 mb | 1 → 6 | 0.400 | 2 | **0.8** |
-| *14 factors* | | | | | *65.5* |
-| **Blowing snow bonus** | gusts 0.488 × snow (larger of 1.800 and 1.500) | 10 × gusts × snow | 0.879 | 10 | **+8.8** |
-| **Impact Score** | | | | | **93.6 — Severe**. The weather alone is 74.3; 9 in of snow in the last 12 h is Winter Storm Warning level: 75 + 74.3 ÷ 4 = 93.6, the same as with the warning issued |
+| *14 factors* | | | | | *63.7* |
+| **Blowing snow bonus** | gusts 0.341 × snow (larger of 1.800 and 1.500) | 10 × gusts × snow | 0.614 | 10 | **+6.1** |
+| **Impact Score** | | | | | **92.5 — Severe**. The weather alone is 69.8; 9 in of snow in the last 12 h is Winter Storm Warning level: 75 + 69.8 ÷ 4 = 92.5, the same as with the warning issued |
 
 Before hail was added (weights 22/20/9/6/10…), this storm scored 88.1, with a blowing-snow bonus that counted its snow twice.
 
@@ -568,18 +593,18 @@ Before hail was added (weights 22/20/9/6/10…), this storm scored 88.1, with a 
 |---|---|---|---:|---:|---:|
 | Feels-like temperature | 78 °F (13° above 65 °F) | 75 °F → 105 °F | 0.100 | 20 | **2.0** |
 | Precipitation | 0.40 in/hr rain | 0 → 0.30 | 1.333 | 18 | **24.0** |
-| Wind gusts | 60 mph | 15 → 58 | 1.047 | 8 | **8.4** |
-| Sustained wind | 20 mph | 10 → 40 | 0.333 | 5 | **1.7** |
+| Wind gusts | 60 mph: 60² = 3600 | 15² → 58² | 1.075 | 8 | **8.6** |
+| Sustained wind | 20 mph: 20² = 400 | 10² → 40² | 0.200 | 5 | **1.0** |
 | Visibility | 1.5 mi | 5 → ¼ | 0.737 | 9 | **6.6** |
 | Thunder | reported (100 %) | 15 → 75 | 1.417 | 9 | **12.8** |
 | Hail | 2 in: 2² = 4 | 0.25 → 1 | (4−0.25)/(1−0.25) = **5.000** | 10 | **50.0** |
 | Humidity | 66 °F dew point | 60 → 75 | 0.400 | 4 | **1.6** |
 | Sky cover | 100 % | 50 → 100 | 1.000 | 3 | **3.0** |
 | Pressure change | +2.0 mb | 1 → 6 | 0.200 | 2 | **0.4** |
-| *14 factors* | | | | | *110.4* |
-| **Storm winds bonus** | gusts 1.047 × thunder 1.417 | 6 × gusts × thunder | 1.483 | 6 | **+8.9** |
+| *14 factors* | | | | | *110.0* |
+| **Storm winds bonus** | gusts 1.075 × thunder 1.417 | 6 × gusts × thunder | 1.523 | 6 | **+9.1** |
 | **Flash flooding bonus** | rain 1.333 × thunder 1.417 | 4 × rain × thunder | 1.889 | 4 | **+7.6** |
-| **Impact Score** | | | | | **126.9 — Extreme**. A Severe Thunderstorm Warning gives 75 + 126.9 ÷ 4 = 106.7, lower than the weather, so it stays 126.9 |
+| **Impact Score** | | | | | **126.7 — Extreme**. A Severe Thunderstorm Warning gives 75 + 126.7 ÷ 4 = 106.7, lower than the weather, so it stays 126.7 |
 
 Before hail was added, this storm scored 83.2 (66.7 from its factors plus the same bonuses), below the snowstorm in example F (88.1).
 
@@ -657,7 +682,7 @@ So the AQI now comes from the EPA's AirNow monitors, all free and keyless:
   | moderate | 0.10 in/hr or more | 3 mi |
   | light | less | 6 mi (no points) |
 
-  Heavy snow 4 days out (0.12 in/hr, 25 mph gusts) now scores 73.4 instead of 64.4; heavy rain (0.35 in/hr) 32.1 instead of 25.5. Dry hours stay unforecast, so fog past day 2 still isn't counted. Past days whose record has no visibility (the ERA5 archive) use the same estimate unless a station measured it.
+  Heavy snow 4 days out (0.12 in/hr, 25 mph gusts) now scores 69.6 instead of 60.6; heavy rain (0.35 in/hr) 31.6 instead of 25.0. Dry hours stay unforecast, so fog past day 2 still isn't counted. Past days whose record has no visibility (the ERA5 archive) use the same estimate unless a station measured it.
 - **Past each limit the factor counts as 0.** Under the chart, the app says which factors stop and when.
 
 **How sure is the forecast? (the ± ranges)**
@@ -718,7 +743,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   - **Today and the next 7 days** open that day's forecast panel.
   - **Days saved on the phone** show their saved record.
   - **Any other past date** is rebuilt hour by hour the same way history is: the nearest station's measurements where it has them, plus past NWS alerts as minimums. The rest comes from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today). The archive has no visibility, and air quality and UV exist only from about 2022; anything missing counts as 0 and is marked.
-  - Examples at the default location: **June 10, 2026** (tornado warning) scores **113 (Extreme)**. The Great Blizzard of **January 26, 1978** scores **123 (Extreme)** from the archive alone, because the station's records don't go back that far.
+  - Examples at the default location: **June 10, 2026** (tornado warning) scores **113 (Extreme)**. The Great Blizzard of **January 26, 1978** scores **123.5 (Extreme)** from the archive alone, because the station's records don't go back that far.
   - Looked-up days are cached on the phone, but they aren't added to the daily history.
 - **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
@@ -748,6 +773,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **The ± ranges only reflect what the ensembles vary.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 161 runs; uncertainty in thunder, visibility, ice and air quality is not counted. Ensembles can also be over- or under-confident. Using five models reduces, but doesn't remove, that risk.
 - **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 38 points. If that feels too strong, lower its c in `COMBINATIONS`.
+- **Speed² is the wind's force, not all of its damage.** Past what buildings are designed for, damage climbs faster still, so the very strongest winds may still score low next to their destruction. Speed² was chosen because it is the physical push and matches how hail is scored.
 - **Hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations. Hail that was actually reported nearby also counts under storm reports (§2.7).
 - **A station without a weather sensor looks dry.** "Now" trusts a fresh report that nothing is falling. Almost every airport station has a precipitation sensor, but if the nearest one doesn't, rain overhead would be missed until the report is over 90 minutes old.
 - **Smoke forecasts still run low.** "Now" and past days use measured air quality, but the forecast's AQI is the model's, which badly undersells wildfire smoke. The first 12 forecast hours start from the measured value, then the model takes over, so a plume the model misses can still look like it clears too soon.

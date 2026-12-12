@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, WIND, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, fmt } from './scoring.js';
 
 export const MINUS = '−';
 
@@ -106,13 +106,30 @@ function measuredText(f, unit, d) {
       if (!(size > 0)) return 'No hail expected: size 0, so size² = 0';
       return `${num(size, 2)} in stones, scored on size²: ${num(size, 2)} × ${num(size, 2)} = ${num(f.value, d)}`;
     }
+    case 'gust':
+    case 'wind': {
+      if (!windSquared(f)) return unit(num(f.value, d));
+      const v = f.speedMph ?? Math.sqrt(f.value);
+      return `${num(v, 2)} mph, scored on speed² (wind force): ${num(v, 2)} × ${num(v, 2)} = ${num(f.value, d)}`;
+    }
     default:
       return unit(num(f.value, d));
   }
 }
 
+/**
+ * The benchmarks of a wind factor scored on speed² (version 31 on), or null for
+ * one saved earlier, which was scored on plain mph and is explained that way.
+ */
+function windSquared(f) {
+  const w = f.key === 'gust' ? WIND.gust : f.key === 'wind' ? WIND.sustained : null;
+  return w && f.onset === w.onsetMph ** 2 && f.reference === w.referenceMph ** 2 ? w : null;
+}
+
 function onsetText(f, unit, d) {
   if (f.key === 'hail') return `${num(HAIL.onsetIn)} in (marble): size² = ${num(f.onset, d)}`;
+  const w = windSquared(f);
+  if (w) return `${num(w.onsetMph)} mph: speed² = ${num(f.onset, d)}`;
   if (f.key === 'thermal') {
     const cold = thermalSide(f) === 'cold';
     return `${num(f.onset, d)}° from ${COMFORT_POINT_F}°F (${num(cold ? COMFORT_POINT_F - f.onset : COMFORT_POINT_F + f.onset)}°F feels-like)`;
@@ -128,6 +145,8 @@ function severeText(f, unit, d) {
   }
   if (f.key === 'hail') return `${num(HAIL.referenceIn)} in (quarter, NWS severe hail): size² = ${num(f.reference, d)}`;
   const why = SEVERE_WHY[f.key];
+  const w = windSquared(f);
+  if (w) return `${num(w.referenceMph)} mph (${why}): speed² = ${num(f.reference, d)}`;
   return why ? `${unit(num(f.reference, d))} (${why})` : unit(num(f.reference, d));
 }
 
@@ -141,6 +160,8 @@ function scaleLabels(f, unit, d) {
     };
   }
   if (f.key === 'hail') return { start: `${num(HAIL.onsetIn)} in`, severe: `${num(HAIL.referenceIn)} in` };
+  const w = windSquared(f);
+  if (w) return { start: `${num(w.onsetMph)} mph`, severe: `${num(w.referenceMph)} mph` };
   return { start: unit(num(f.onset, d)), severe: unit(num(f.reference, d)) };
 }
 
@@ -166,7 +187,7 @@ export function explainImpactFactor(f) {
     return { status: f.points > 0 ? 'scoring' : 'zero', steps: [], verdict: `${f.scaleNote ? `${f.scaleNote}. ` : ''}Saved before the step-by-step view, so only its points were kept: s = ${fixed(f.s, 3)}, points = ${fixed(f.points, 2)}.` };
   }
   const unit = UNIT[f.key] || ((x) => x);
-  const d = f.key === 'precip' ? 3 : f.key === 'hail' ? 4 : 2; // hail: size² needs 4 places (1.75² = 3.0625)
+  const d = f.key === 'precip' ? 3 : f.key === 'hail' ? 4 : windSquared(f) ? 1 : 2; // hail: size² needs 4 places (1.75² = 3.0625)
   // "Lower is worse" (visibility): write it the other way round so both parts stay positive.
   const flipped = f.reference < f.onset;
   const a = flipped ? f.onset - f.value : f.value - f.onset;
