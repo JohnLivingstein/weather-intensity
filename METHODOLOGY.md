@@ -4,7 +4,7 @@ The app shows two numbers:
 
 | Score | Question it answers | 0 means | 100 means |
 |---|---|---|---|
-| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | All 13 weather factors sitting at their "clearly severe" benchmarks at the same time (combination bonuses come on top) |
+| **Impact Score** | How rough is it to be outside right now? | Nothing about the weather is bothering anyone | All 14 weather factors sitting at their "clearly severe" benchmarks at the same time (combination bonuses come on top) |
 | **Anomaly Score** | How unusual is this for here, at this time of year? | Exactly normal for this place, date and hour | On average, conditions are 3 standard deviations from normal |
 
 Neither score has an upper limit, and nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh.
