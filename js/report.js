@@ -5,7 +5,7 @@
 
 import {
   computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL,
-  FROZEN_CAP_IN_HR, precipParts,
+  FROZEN_CAP_IN_HR, precipParts, STORM_REPORTS, fmt,
 } from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import { aqiSource, AQ_NOW_MAX_AGE_H } from './airnow.js';
@@ -212,8 +212,43 @@ function hailFromAlerts(alerts, t, what = 'NWS alerts', span = HOUR) {
   if (!alerts) return { size: null, src: null };
   let best = { size: 0, src: `${what} (none expects hail)` };
   for (const a of alerts) {
-    if (a.maxHailSizeIn > best.size && alertActiveAt(a, t, span)) best = { size: a.maxHailSizeIn, src: `${a.event} (expects hail up to ${a.maxHailSizeIn} in)` };
+    if (a.maxHailSizeIn > best.size && alertActiveAt(a, t, span)) best = { size: a.maxHailSizeIn, src: `${a.event} (expects hail up to ${a.maxHailSizeIn} in)`, event: a.event };
   }
+  return best;
+}
+
+/**
+ * Hail in a past hour. A warning's "up to" size is a forecast for the storm,
+ * anywhere in its polygon, and many places under it see no hail at all.
+ * Looking back we can check: the warning's size counts only when hail was
+ * confirmed in that hour, by the station or by a hail report within the hail
+ * reach of the storm reports (5 mi). When it was, a confirmed report bigger
+ * than the warning's size wins: the storm beat the forecast. With no storm
+ * report data the warning's size counts, as it does live. A station's own hail
+ * report always counts.
+ * @param {{size:number|null, src:string|null, event?:string}} warned  hailFromAlerts for the hour
+ * @param {{size:number, src:string}|null} station  stationHail for the hour
+ * @param {object[]|undefined} reports  storm reports for the hour (undefined: not looked up)
+ */
+export function pastHail(warned, station, reports) {
+  const reach = STORM_REPORTS.kinds.hail.radiusMi;
+  const known = Array.isArray(reports);
+  let report = null; // the biggest hail report within reach
+  for (const r of known ? reports : []) {
+    if (r.kind !== 'hail' || r.distanceMi == null || r.distanceMi > reach) continue;
+    const size = r.magnitude ?? HAIL.unsizedReportIn;
+    if (!report || size > report.size) report = { size, r };
+  }
+  const said = report ? `hail ${fmt(report.size, Number.isInteger(report.size) ? 0 : 2)} in reported ${fmt(report.r.distanceMi, Number.isInteger(report.r.distanceMi) ? 0 : 1)} mi${report.r.dir ? ` ${report.r.dir}` : ''}` : null;
+  let best = { size: warned.size, src: warned.src };
+  if (warned.size > 0) {
+    const by = station ? station.src.replace(/ reports /, ' reported ') : said;
+    if (!known && !station) best = { size: warned.size, src: `${warned.src}; storm reports could not be checked, so its size counts` };
+    else if (!station && !report) best = { size: 0, src: `${warned.event} expected hail up to ${warned.size} in, but none was reported within ${reach} mi or at the station, so it counts as 0` };
+    else if (report && report.size > warned.size) best = { size: report.size, src: `${said[0].toUpperCase()}${said.slice(1)}, bigger than the ${warned.event}'s ${warned.size} in` };
+    else best = { size: warned.size, src: `${warned.src}, confirmed: ${by}` };
+  }
+  if (station && station.size > (best.size ?? -1)) best = station;
   return best;
 }
 
@@ -551,12 +586,14 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
     applyMeasuredAqi(fc, snap, t, day);
     fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same minimums as live ones
+    const reports = reportsForHour(snap.stormReports, t);
+    const st = ob ? stationHail(ob.hail, null, obsLabel) : null;
     if (snap.pastAlerts) {
-      const hz = hailFromAlerts(snap.pastAlerts, t, 'Past NWS alerts');
+      // looking back: a warning's hail counts only where hail was confirmed (pastHail)
+      const hz = pastHail(hailFromAlerts(snap.pastAlerts, t, 'Past NWS alerts'), st, reports);
       fc.conditions.hailIn = hz.size; fc.src.hailIn = hz.src;
-    }
-    if (ob) takeHail(fc.conditions, fc.src, stationHail(ob.hail, null, obsLabel));
-    fc.conditions.stormReports = reportsForHour(snap.stormReports, t);
+    } else if (st) takeHail(fc.conditions, fc.src, st);
+    fc.conditions.stormReports = reports;
     if (fc.conditions.stormReports) fc.src.stormReports = SOURCE_NAMES.stormReports;
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     if (r.missing.includes('thermal')) continue; // no data for this hour

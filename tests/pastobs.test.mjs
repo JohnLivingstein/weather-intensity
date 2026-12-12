@@ -291,3 +291,59 @@ test('visibility is estimated from what is falling when no forecast of it is use
   const r = computeImpact(fc.conditions);
   assert.equal(r.factors.find((f) => f.key === 'visibility').points, 9, '¼ mi: the full 9 points');
 });
+
+test('looking back, a warning\'s hail counts only where hail was confirmed', async () => {
+  const { pastHail } = await import('../js/report.js');
+  const warned = { size: 1.25, src: 'Past NWS alerts: Tornado Warning (expects hail up to 1.25 in)', event: 'Tornado Warning' };
+  // June 10, 2026: warned for 1.25 in, nothing reported, the station saw none
+  const none = pastHail(warned, null, [{ kind: 'windDamage', distanceMi: 13 }]);
+  assert.equal(none.size, 0);
+  assert.equal(none.src, 'Tornado Warning expected hail up to 1.25 in, but none was reported within 5 mi or at the station, so it counts as 0');
+  // a report just beyond the 5 mi reach confirms nothing here
+  assert.equal(pastHail(warned, null, [{ kind: 'hail', magnitude: 1, distanceMi: 5.4 }]).size, 0);
+  // May 17, 2026: 2 in reported 4.6 mi E, bigger than the warning's 1.75 in
+  const may17 = pastHail({ ...warned, size: 1.75, src: 'Tornado Warning (expects hail up to 1.75 in)' }, null,
+    [{ kind: 'hail', magnitude: 2, distanceMi: 4.6, dir: 'E' }, { kind: 'hail', magnitude: 1, distanceMi: 5.4, dir: 'E' }]);
+  assert.equal(may17.size, 2);
+  assert.equal(may17.src, "Hail 2 in reported 4.6 mi E, bigger than the Tornado Warning's 1.75 in");
+  // a smaller report still confirms the warning's size
+  const small = pastHail(warned, null, [{ kind: 'hail', magnitude: 0.75, distanceMi: 2, dir: 'N' }]);
+  assert.equal(small.size, 1.25);
+  assert.match(small.src, /, confirmed: hail 0\.75 in reported 2 mi N$/);
+  // the station's own hail confirms it too, and counts on its own
+  const st = { size: 0.75, src: 'Station KCFS (measured) reports hail, size not given (counted as ¾ in)' };
+  assert.equal(pastHail(warned, st, []).size, 1.25);
+  assert.match(pastHail(warned, st, []).src, /confirmed: Station KCFS \(measured\) reported hail/);
+  assert.equal(pastHail({ size: 0, src: 'Past NWS alerts (none expects hail)' }, st, []).size, 0.75);
+  // no storm report data: the warning's size counts, as it does live
+  const unknown = pastHail(warned, null, undefined);
+  assert.equal(unknown.size, 1.25);
+  assert.match(unknown.src, /storm reports could not be checked/);
+  // no warning, no station hail: nothing to count (reports still count in their own row)
+  assert.equal(pastHail({ size: 0, src: 'x' }, null, [{ kind: 'hail', magnitude: 2, distanceMi: 1 }]).size, 0);
+});
+
+test('a rebuilt day with an unconfirmed hail warning scores no hail points, a confirmed one does', () => {
+  const t = Date.parse('2026-06-11T01:00:00Z');
+  const times = []; for (let k = -30; k <= 30; k++) times.push(t + k * 3600e3);
+  const series = (v) => times.map(() => v);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(80), relative_humidity_2m: series(60), dew_point_2m: series(65), wind_speed_10m: series(5),
+    wind_gusts_10m: series(10), precipitation: series(0), snowfall: series(0), visibility: series(10),
+    cloud_cover: series(20), pressure_msl: series(1010), weather_code: series(1),
+  };
+  const pastAlerts = [{ event: 'Tornado Warning', onset: '2026-06-11T00:36:00Z', ends: '2026-06-11T01:15:00Z', maxHailSizeIn: 1.25 }];
+  const peakHail = (stormReports) => {
+    const dayStart = Date.parse('2026-06-11T00:00:00Z');
+    const [day] = scoreDays({ om, aq: null, grid: null, fetchedAt: t, pastAlerts, stormReports }, 'UTC', dayStart, dayStart + 24 * 3600e3)
+      .filter((d) => d.day === '2026-06-11');
+    return { day, hail: day.peak.factors.find((f) => f.key === 'hail') };
+  };
+  const none = peakHail([]);
+  assert.equal(none.hail.points, 0);
+  assert.equal(none.day.peak.floor?.event ?? none.day.peak.floor, 'Tornado Warning', 'the warning still sets its minimum');
+  const hit = peakHail([{ t: t + 10 * 60e3, kind: 'hail', magnitude: 1, distanceMi: 3, dir: 'W' }]);
+  assert.equal(hit.hail.points, 17.5, 'confirmed: the warning\'s 1.25 in counts, 10 × (1.25² − 0.25) ÷ 0.75');
+  assert.ok(hit.day.peak.score > none.day.peak.score);
+});

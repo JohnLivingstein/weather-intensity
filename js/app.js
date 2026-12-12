@@ -1020,7 +1020,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 13; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²
+const HISTORY_REV = 14; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²; 14: past hail counts only when confirmed
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1219,7 +1219,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v14:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²
+const lookupKey = (lat, lon) => `wi-lookup-v15:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²; v15: confirmed hail
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
