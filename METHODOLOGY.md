@@ -26,13 +26,15 @@ The same breakpoints are used for both scores. The top band has no ceiling.
 | 20 – 40 | Noticeable | Noticeable |
 | 40 – 70 | Rough | Unusual |
 | 70 – 100 | Severe | Very unusual |
-| 100 – 150 | Extreme | Extreme |
-| 150 – 200 | Violent | Exceptional |
-| 200 – 300 | Destructive | Historic |
+| 100 – 150 | Violent | Extreme |
+| 150 – 200 | Destructive | Exceptional |
+| 200 – 300 | Extreme | Historic |
 | 300 – 500 | Catastrophic | Unprecedented |
 | 500 and up | Apocalyptic | Beyond records |
 
 The Anomaly labels use different words because "Rough" and "Calm" describe weather, not how far it is from normal. The numeric breakpoints are identical.
+
+Until v32 the Impact names above Severe ran Extreme, Violent, Destructive. Extreme now sits at 200–300, just below Catastrophic, so the word is kept for storms that truly earn it. Only the names moved: the breakpoints, the colours and every score are unchanged. The Anomaly names did not change, so an Anomaly of 100–150 is still called Extreme.
 
 The bands are only names for stretches of the scale. They do not change the score, which keeps climbing in a straight line through every band.
 
@@ -40,9 +42,9 @@ The tiers above 100 get wider as they go up (50, 50, 100, then 200 points), so e
 
 | Band | Example | Anomaly equivalent |
 |---|---|---|
-| Extreme | A thunderstorm with 2 in (hen egg) hail, about 127; the same storm with 1.75 in (golf ball) hail, about 114 | Conditions averaging 3σ from normal |
-| Violent | The 1978 Great Lakes blizzard, about 160; a thunderstorm with 2.75 in (baseball) hail, about 174 | 4.5σ |
-| Destructive | 4 in (softball) hail, about 287; the 231 mph gust on Mt. Washington in 1934, the surface record, about 275 | 6σ |
+| Violent | A thunderstorm with 2 in (hen egg) hail, about 127; the same storm with 1.75 in (golf ball) hail, about 114 | Conditions averaging 3σ from normal |
+| Destructive | The 1978 Great Lakes blizzard, about 160; a thunderstorm with 2.75 in (baseball) hail, about 174 | 4.5σ |
+| Extreme | 4 in (softball) hail, about 287; the 231 mph gust on Mt. Washington in 1934, the surface record, about 275 | 6σ |
 | Catastrophic | A Category 4 hurricane eyewall, about 306 | 9σ |
 | Apocalyptic | A hurricane eyewall with 14 in/hr of rain, near the world record for hourly rainfall, about 1,060 | 15σ |
 
@@ -127,7 +129,7 @@ The push of the wind on a wall, a tree or a car grows with the square of its spe
 | 150 mph | 3.140 | 7.096 | 56.8 |
 | 231 mph (Mt. Washington, 1934) | 5.023 | 16.928 | 135.4 |
 
-- **Why.** In plain mph, the strongest gust ever measured at the ground, 231 mph on Mt. Washington, NH in 1934 (EF5 strength), counted only 5 times a 58 mph gust although it pushes about 16 times as hard. With about 180 mph sustained, 20 °F and fog, it scored 101 in total, less than a thunderstorm with 2 in hail (127). On speed² it scores **275 (Destructive)**. A Category 4 hurricane eyewall (140 mph gusts, 110 mph sustained) went from 248 to **306 (Catastrophic)**, and Hurricane Camille's landfall (200 mph gusts, 175 mph sustained, 3 in/hr of rain) from 273 to **414**.
+- **Why.** In plain mph, the strongest gust ever measured at the ground, 231 mph on Mt. Washington, NH in 1934 (EF5 strength), counted only 5 times a 58 mph gust although it pushes about 16 times as hard. With about 180 mph sustained, 20 °F and fog, it scored 101 in total, less than a thunderstorm with 2 in hail (127). On speed² it scores **275 (Extreme)**. A Category 4 hurricane eyewall (140 mph gusts, 110 mph sustained) went from 248 to **306 (Catastrophic)**, and Hurricane Camille's landfall (200 mph gusts, 175 mph sustained, 3 in/hr of rain) from 273 to **414**.
 - **Ordinary wind counts a little less.** Below the benchmarks, speed² climbs more slowly than mph. A breezy day with 20 mph wind and 30 mph gusts loses about 2 points; a day of 30 mph wind and 50 mph gusts, held up by its Wind Advisory–level minimum, reads 43.8 instead of 44.1. Real days at the default location moved by 0 to 2 points, except where the wind was strong.
 - **The wind bonuses follow.** Blowing snow, ice + wind and storm winds (§2.6) use the same speed² scale, so they too count more in strong wind and less in a breeze. The 1978 blizzard's blowing-snow bonus went from 38 to 45 points.
 - **Measured-gust storm reports (§2.7) are unchanged:** one unit per 18 mph above 40.
@@ -158,12 +160,12 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 
   Each report in the hour still counts at its own typical rate (§5), and the more severe of the two readings is used. This only applies to station gauge totals; forecasts and weather models keep their own snow amounts, and rain and freezing rain are never capped.
 
-  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 100 (Extreme). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
+  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 100 (Violent). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
 - **Unknown type**: if nothing says what is falling, the app guesses snow at 34 °F or colder and rain above.
 - **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 320 (Catastrophic), 206 of it from the tornado and storm reports.
 - **Hail**: the water in a hailstorm is scored here as rain. The stones themselves are scored by the separate Hail factor (§2.4.1).
 
-- **Freezing rain and sleet count at their multiplier only up to their own severe rate** (0.012 and 0.025 in/hr, the rates at which a glaze or pellets make every untreated surface treacherous). Beyond that, extra water adds danger the way heavy snow does (× 6), through more ice on trees and lines, rather than another × 25. Without this, 0.25 in/hr of freezing rain alone scored 415, above an EF5 tornado at your doorstep. Now it scores 144 (Extreme), and 0.10 in/hr, a major ice storm, scores 94 (Severe):
+- **Freezing rain and sleet count at their multiplier only up to their own severe rate** (0.012 and 0.025 in/hr, the rates at which a glaze or pellets make every untreated surface treacherous). Beyond that, extra water adds danger the way heavy snow does (× 6), through more ice on trees and lines, rather than another × 25. Without this, 0.25 in/hr of freezing rain alone scored 415, above an EF5 tornado at your doorstep. Now it scores 144 (Violent), and 0.10 in/hr, a major ice storm, scores 94 (Severe):
 
   ```
   0.10 in/hr freezing rain = 0.012 × 25  +  0.088 × 6  =  0.83 in/hr rain-equivalent
@@ -192,7 +194,7 @@ s_hail = max( 0, (size² − 0.5²) ÷ (1² − 0.5²) )
 - **Why size squared.** Damage climbs much faster than a stone's width: a 2 in stone carries about 16 times the energy of a 1 in stone. Scoring on width alone left 2 in hail barely above a heavy snowstorm. Scoring on energy would put softball hail far above a hurricane eyewall. Size squared sits between the two. The score is still a straight line in size².
 - **Where the size comes from.** First, the largest hail size stated in an NWS alert in effect for your location (Severe Thunderstorm and Tornado Warnings carry a "max hail size"). Second, a station report of hail: the size in its remarks (e.g. `GR 1 3/4`) when given, otherwise ¾ in (penny). Small hail and graupel count as ¼ in, below the onset.
 - **The 7-day chart and past days** use the alerts in effect during each hour (past days read hail sizes from the archive of storm-based warnings). Hail is too local to forecast for a single point, so the forecast grid's "chance of hail" wording is not used.
-- A thunderstorm with 2 in hail scores **126.7 (Extreme)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **92.5 (Severe)**: 9 in in 12 hours is Winter Storm Warning level (example F).
+- A thunderstorm with 2 in hail scores **126.7 (Violent)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **92.5 (Severe)**: 9 in in 12 hours is Winter Storm Warning level (example F).
 - **A real day:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 5 miles east. That day used to read 75, the same as the June 10 Tornado Warning day. It now reads **115**, and June 10 reads **113**.
 
 ### 2.5 NWS alerts set a minimum, never a cap
@@ -221,7 +223,7 @@ Impact   = max( weather ,  highest minimum + weather ÷ 4 )
 The highest minimum is the larger of any alert in effect and any alert the weather itself qualifies for (§2.5.1).
 
 - **Why the weather adds on top.** With a plain minimum, every storm under a Warning read exactly 75 unless its weather alone passed 75, so two very different tornado-warning days showed the same number. Adding a quarter of the weather keeps warned storms apart: two radar-indicated tornado warnings with weather scores of 45 and 77 read 111 and 119.
-- **Tornado Warnings get their own minimums**, read from the warning's tags (past days use the same tags from the Iowa Environmental Mesonet's archive of storm-based warnings). A Tornado Warning means "take shelter now", so it starts in Extreme.
+- **Tornado Warnings get their own minimums**, read from the warning's tags (past days use the same tags from the Iowa Environmental Mesonet's archive of storm-based warnings). A Tornado Warning means "take shelter now", so it starts in Violent.
 - An alert only raises the score. If the weather alone is higher than minimum + weather ÷ 4, the weather is the score: the 1978 blizzard scoring 160 stays 160 under a Blizzard Warning.
 - An alert counts only during its hazard window (onset → ends). A Winter Storm Warning that starts tomorrow does not lift today's number, but it does lift the 7-day chart from the hour it begins.
 - **Hourly scores count every alert that overlaps the hour.** The 7-day chart and past days score each hour at its start, so a 40-minute Tornado Warning from 6:07 to 6:45 PM used to fall between two hours and count for neither. It now counts for the 6 PM hour. The score right now uses the alerts in effect right now.
@@ -345,7 +347,7 @@ closeness = 1 − distance ÷ reach        (1 at your location; reach 5 mi for t
 - **On top of the 100:** these points are added on top of the 14 factors and the combination bonuses, and before the alert minimums.
 - **Examples:**
   - An EF-1 touching down 1 mile away adds 20 × 0.8 × 5 = **80**; 3 miles away, 20 × 0.4 × 5 = **40**.
-  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **185 (Violent)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **185 (Destructive)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
 - **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
 
 ### 2.8 Why these weights (and the changes I made)
@@ -547,7 +549,7 @@ The same 0.04 in/hr falling as plain rain at 34 °F scores 14.4 (Calm).
 | *14 factors* | | | | | *114.6* |
 | **Blowing snow bonus** | gusts 1.489 × snow (larger of 3.000 and 2.667) | 10 × gusts × snow | **4.468** | 10 | **+44.7** |
 | **Storm winds bonus** | gusts 1.489 × thunder 0.083 | 6 × gusts × thunder | 0.124 | 6 | **+0.7** |
-| **Impact Score** | | | | | **160.0 — Violent** |
+| **Impact Score** | | | | | **160.0 — Destructive** |
 
 The 14 factors alone reach 115, because five of them are past their severe reference (s > 1) and an uncapped scale keeps counting them. Hurricane-force gusts on top of about 2 in/hr of snow plus 16 in of new snow make a near-total whiteout. The blowing-snow bonus multiplies those, adding 45 points. A Category 4 hurricane eyewall in the test suite scores about **306**, including 29 points of storm-wind and flash-flood bonuses.
 
@@ -604,7 +606,7 @@ Before hail was added (weights 22/20/9/6/10…), this storm scored 88.1, with a 
 | *14 factors* | | | | | *110.0* |
 | **Storm winds bonus** | gusts 1.075 × thunder 1.417 | 6 × gusts × thunder | 1.523 | 6 | **+9.1** |
 | **Flash flooding bonus** | rain 1.333 × thunder 1.417 | 4 × rain × thunder | 1.889 | 4 | **+7.6** |
-| **Impact Score** | | | | | **126.7 — Extreme**. A Severe Thunderstorm Warning gives 75 + 126.7 ÷ 4 = 106.7, lower than the weather, so it stays 126.7 |
+| **Impact Score** | | | | | **126.7 — Violent**. A Severe Thunderstorm Warning gives 75 + 126.7 ÷ 4 = 106.7, lower than the weather, so it stays 126.7 |
 
 Before hail was added, this storm scored 83.2 (66.7 from its factors plus the same bonuses), below the snowstorm in example F (88.1).
 
@@ -733,7 +735,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   3. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past UV, and air quality where no monitor reported.
 - **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
 - **NWS storm reports count too** (§2.7): tornadoes, hail, wind damage and measured gusts, and flooding within 15 miles (rain, snow and ice totals are listed but don't add points). A day when a tornado touched down nearby scores far higher than one with just a warning.
-- **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. Since October 2007, tornado, severe thunderstorm, flash flood and other storm-based warnings cover a drawn polygon rather than whole counties, and only count when that polygon covered the location; IEM's by-point list matches them by county, which at Sebewaing, MI counted 8 of 9 Tornado Warnings since 2008 that never covered the town. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in, so its peak is 100 + 52.7 ÷ 4 = **113 (Extreme)**; the weather alone, including 17.5 hail points, scored 52.7.
+- **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. Since October 2007, tornado, severe thunderstorm, flash flood and other storm-based warnings cover a drawn polygon rather than whole counties, and only count when that polygon covered the location; IEM's by-point list matches them by county, which at Sebewaing, MI counted 8 of 9 Tornado Warnings since 2008 that never covered the town. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in, so its peak is 100 + 52.7 ÷ 4 = **113 (Violent)**; the weather alone, including 17.5 hail points, scored 52.7.
 - **Limits:** some small automated stations (AWOS, like Caro) can't detect thunder, and a station can miss a storm a few miles away. That's another reason the alert minimums matter.
 - **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.
 - **Kept indefinitely on the phone:**
@@ -743,7 +745,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   - **Today and the next 7 days** open that day's forecast panel.
   - **Days saved on the phone** show their saved record.
   - **Any other past date** is rebuilt hour by hour the same way history is: the nearest station's measurements where it has them, plus past NWS alerts as minimums. The rest comes from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today). The archive has no visibility, and air quality and UV exist only from about 2022; anything missing counts as 0 and is marked.
-  - Examples at the default location: **June 10, 2026** (tornado warning) scores **113 (Extreme)**. The Great Blizzard of **January 26, 1978** scores **123.5 (Extreme)** from the archive alone, because the station's records don't go back that far.
+  - Examples at the default location: **June 10, 2026** (tornado warning) scores **113 (Violent)**. The Great Blizzard of **January 26, 1978** scores **123.5 (Violent)** from the archive alone, because the station's records don't go back that far.
   - Looked-up days are cached on the phone, but they aren't added to the daily history.
 - **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 

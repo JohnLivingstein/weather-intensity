@@ -644,14 +644,18 @@ export function alertFloorAt(alerts, t, spanMs = 0) {
 
 // Labels only: the scores themselves are linear and uncapped, and the top band
 // is open-ended. Anomaly 100 = 3σ on average, 150 = 4.5σ, 200 = 6σ, 300 = 9σ, 500 = 15σ.
+// `key` is a fixed id for each stretch of the scale: saved days store it and the
+// colours (css --band-<key>) hang off it. It keeps the band's original name, so
+// since v32, when Extreme moved up to 200–300, the keys 'extreme', 'violent' and
+// 'destructive' no longer match their labels. Show `label`, never `key`.
 export const BANDS = [
   { key: 'calm',         min: 0,   label: 'Calm',         anomalyLabel: 'Near normal' },
   { key: 'noticeable',   min: 20,  label: 'Noticeable',   anomalyLabel: 'Noticeable' },
   { key: 'rough',        min: 40,  label: 'Rough',        anomalyLabel: 'Unusual' },
   { key: 'severe',       min: 70,  label: 'Severe',       anomalyLabel: 'Very unusual' },
-  { key: 'extreme',      min: 100, label: 'Extreme',      anomalyLabel: 'Extreme' },
-  { key: 'violent',      min: 150, label: 'Violent',      anomalyLabel: 'Exceptional' },
-  { key: 'destructive',  min: 200, label: 'Destructive',  anomalyLabel: 'Historic' },
+  { key: 'extreme',      min: 100, label: 'Violent',      anomalyLabel: 'Extreme' },
+  { key: 'violent',      min: 150, label: 'Destructive',  anomalyLabel: 'Exceptional' },
+  { key: 'destructive',  min: 200, label: 'Extreme',      anomalyLabel: 'Historic' },
   { key: 'catastrophic', min: 300, label: 'Catastrophic', anomalyLabel: 'Unprecedented' },
   { key: 'apocalyptic',  min: 500, label: 'Apocalyptic',  anomalyLabel: 'Beyond records' },
 ];

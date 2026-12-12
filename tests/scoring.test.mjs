@@ -240,10 +240,10 @@ test('feels-like formulas match NWS reference values', () => {
   assert.equal(feelsLikeF(60, 50, 20), 60);            // mild: air temperature
 });
 
-test('bands: Calm, Noticeable, Rough, Severe, Extreme, then Violent, Destructive, Catastrophic and an open-ended Apocalyptic', () => {
+test('bands: Calm, Noticeable, Rough, Severe, then Violent, Destructive, Extreme, Catastrophic and an open-ended Apocalyptic', () => {
   const cases = [
     [0, 'Calm'], [19.99, 'Calm'], [20, 'Noticeable'], [40, 'Rough'], [70, 'Severe'],
-    [100, 'Extreme'], [149.99, 'Extreme'], [150, 'Violent'], [200, 'Destructive'],
+    [100, 'Violent'], [149.99, 'Violent'], [150, 'Destructive'], [200, 'Extreme'], [299.99, 'Extreme'],
     [300, 'Catastrophic'], [500, 'Apocalyptic'], [5000, 'Apocalyptic'], [1e9, 'Apocalyptic'],
   ];
   for (const [score, label] of cases) assert.equal(bandFor(score).label, label, `score ${score}`);
@@ -251,10 +251,13 @@ test('bands: Calm, Noticeable, Rough, Severe, Extreme, then Violent, Destructive
   assert.equal(bandRange(4), '100–150');
   // each band starts where the previous one ends, in increasing order
   for (let i = 1; i < BANDS.length; i++) assert.ok(BANDS[i].min > BANDS[i - 1].min);
+  // the ids saved days store (and colours use) never move, even though v32 renamed the bands
+  assert.deepEqual(BANDS.map((b) => b.key), ['calm', 'noticeable', 'rough', 'severe', 'extreme', 'violent', 'destructive', 'catastrophic', 'apocalyptic']);
+  assert.equal(BANDS.find((b) => b.key === 'extreme').label, 'Violent', 'a day saved at 120 as "extreme" now reads Violent');
 });
 
 test('the sample storms land in the new upper tiers', () => {
-  assert.equal(impact('historicBlizzard').band.label, 'Violent');   // ~160 with the blowing-snow bonus
+  assert.equal(impact('historicBlizzard').band.label, 'Destructive'); // ~160 with the blowing-snow bonus
   assert.equal(impact('hurricane').band.label, 'Catastrophic');     // ~306: 140 mph gusts scored on speed²
 });
 

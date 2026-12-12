@@ -144,7 +144,12 @@ function safeStorage() {
   try { localStorage.setItem('wi-test', '1'); localStorage.removeItem('wi-test'); return localStorage; } catch { return null; }
 }
 function loadCached() {
-  try { return JSON.parse(localStorage.getItem(LS_REPORT) || 'null'); } catch { return null; }
+  let r;
+  try { r = JSON.parse(localStorage.getItem(LS_REPORT) || 'null'); } catch { return null; }
+  // A saved report keeps whole band objects; take their names from today's BANDS,
+  // so a renamed band (v32) doesn't show its old name while offline.
+  for (const k of ['impact', 'anomaly']) if (r?.[k]?.score != null) r[k].band = bandFor(r[k].score);
+  return r;
 }
 
 function setStatus(text) { $('status').textContent = text; }
