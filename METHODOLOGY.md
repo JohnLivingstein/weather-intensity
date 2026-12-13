@@ -351,6 +351,36 @@ closeness = 1 − distance ÷ reach        (1 at your location; reach 5 mi for t
   - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **181 (Destructive)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
 - **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
 
+#### 2.7.1 What you saw at your place (since v34)
+
+The station can be 10 miles away and storm reports only cover what someone filed, so for any **past** day you can enter what actually happened at your own place. Open the day (in history or a looked-up date) and use **At your place**:
+
+| Box | What it sets for that hour | Range |
+|---|---|---|
+| Largest hail | Hail size (§2.4.1) | 0–8 in |
+| Strongest gust | Gusts (§2.3.1) | 0–260 mph |
+| Rain in the heaviest hour | Precipitation rate, as rain | 0–15 in |
+| New snow | New snow (last 12 h) | 0–100 in |
+| Ice on trees and wires | Ice accretion (last 12 h) | 0–4 in |
+
+- **One hour, the worst one.** You pick the hour it happened (it starts at the day's peak hour). Your numbers are used for that hour only; every other hour keeps its own sources.
+- **Your entry wins.** For that hour, each box you fill in replaces the station, the archive, the warning's hail size and the hail reports. The breakdown names the source as *You, at your place (entered in the app)*. Hail reports nearby describe the same stones, so once you enter hail they no longer add points; other storm reports (a tornado, wind damage) still count, by their distance, as in §2.7.
+- **Empty keeps, 0 counts.** An empty box leaves that factor as it was. 0 is an entry: 0 in of hail means none fell at your place, whatever the warning said.
+- **The rest of the formula is unchanged.** Alerts still set their minimums (§2.5), weather at alert criteria still counts as that alert (§2.5.1), and bonuses still apply (§2.6). A rain-gauge reading counts as rain, with no snow multiplier.
+- **Rescoring.** Saving rescores the day at once. Days up to 92 back are rebuilt with the history, as a refresh does; older days come from the archive, like a looked-up date. Offline, the entry is saved and the day is rescored on the next successful refresh (recent days) or when you save again.
+- **Stays on the phone.** Entries are kept in the browser's storage for that location, the same place history is kept. Nothing is sent anywhere, and *Remove* puts the day back to what the sources say.
+- **Example: May 17, 2026 at the default location**, 6 PM hour. The 2 in hail report 4.6 miles away already set the Hail factor to 2 in, so the day is **118.3 (Violent)** either way:
+
+  | Entered at 6 PM | Hail factor | Day peak |
+  |---|---|---|
+  | nothing | 2 in, from the report: 50 | 118.3 |
+  | 2 in | 2 in, from you: 50 | 118.3 |
+  | 2.75 in (golf ball) | 97.5 | 130.2 |
+  | 0 in | 0 | 105.8 |
+  | 2 in and a 70 mph gust | 50 (gust 11.9) | 121.1 |
+
+  The Tornado Warning sets this day's score (final = 100 + raw ÷ 4, §2.5), so 47.5 more hail points add a quarter of that, 11.9.
+
 ### 2.8 Why these weights (and the changes I made)
 
 I started from your weights for every factor group, then trimmed them about 10% to make room for hail:
@@ -629,6 +659,7 @@ All sources are free and need no API keys.
 | Visibility forecast, pressure trend for the outlook, backup for everything | Open-Meteo Forecast API | Added because the NWS grid for this area has no visibility or pressure fields |
 | 30-year normals | Open-Meteo Archive API (ERA5) | Cached on the phone; downloaded about once a month per place |
 | Past station measurements, past NWS alerts | Iowa Environmental Mesonet (IEM), Iowa State University | Used for history and looked-up days |
+| What happened at your place | You, entered in the app (§2.7.1) | Past days only; kept on the phone; wins over every other source for its hour |
 
 **Which source wins, for right now:**
 
@@ -778,7 +809,8 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 38 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Speed² is the wind's force, not all of its damage.** Past what buildings are designed for, damage climbs faster still, so the very strongest winds may still score low next to their destruction. Speed² was chosen because it is the physical push and matches how hail is scored.
 - **Live, hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so while it is in effect the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations.
-- **Looking back, hail needs a report.** Past hours count a warning's hail only when the station or a hail report within 5 miles confirms it. Hail that fell where nobody reported it, common in the countryside, counts as 0, and hail reported 6 miles away doesn't confirm hail at your location.
+- **Looking back, hail needs a report.** Past hours count a warning's hail only when the station or a hail report within 5 miles confirms it. Hail that fell where nobody reported it, common in the countryside, counts as 0, and hail reported 6 miles away doesn't confirm hail at your location. You can fill that gap for your own place (§2.7.1).
+- **What you enter is taken as given.** An entry replaces the measured and reported values for its hour without a check against them, beyond the ranges in §2.7.1. A guessed gust or a hailstone measured across its longest side will score as entered. Entries stay on the one phone they were made on.
 - **A station without a weather sensor looks dry.** "Now" trusts a fresh report that nothing is falling. Almost every airport station has a precipitation sensor, but if the nearest one doesn't, rain overhead would be missed until the report is over 90 minutes old.
 - **Smoke forecasts still run low.** "Now" and past days use measured air quality, but the forecast's AQI is the model's, which badly undersells wildfire smoke. The first 12 forecast hours start from the measured value, then the model takes over, so a plume the model misses can still look like it clears too soon.
 - **A past day's AQI is the whole day's.** Beyond AirNow's last ~26 hours, each hour of a day gets that day's official AQI (24-hour PM2.5 and PM10, 8-hour ozone). Smoke that arrived in the afternoon therefore counts from midnight, which raises the day average more than the peak.

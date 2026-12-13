@@ -268,7 +268,7 @@ export const IMPACT_FACTORS = [
       const d = Math.max(0, c.hailIn);
       return {
         value: d * d, onset: HAIL.onsetIn ** 2, reference: HAIL.referenceIn ** 2,
-        display: d > 0 ? `${fmt(d, Number.isInteger(d) ? 0 : 2)} in hail` : 'None expected',
+        display: d > 0 ? `${fmt(d, Number.isInteger(d) ? 0 : 2)} in hail` : 'None',
         scaleNote: 'onset ½ in → severe 1 in (quarter), scored on size²',
         hailIn: d,
       };

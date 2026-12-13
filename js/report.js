@@ -480,6 +480,69 @@ function mostUncertainFactor(snap, det, t, weights) {
 }
 
 /**
+ * What you saw at your place on a past day, entered in the app: one hour
+ * (local clock, 0–23, the hour starting then) and any of these fields. Each
+ * one replaces every other source for that hour, because it is the only
+ * record of your exact spot. 0 is a real entry ("no hail here"); a field left
+ * blank leaves the other sources alone.
+ */
+export const MINE_FIELDS = [
+  { key: 'hailIn', cond: 'hailIn', label: 'Largest hail', unit: 'in', step: 0.25, max: 8 },
+  { key: 'gustMph', cond: 'gustMph', label: 'Strongest gust', unit: 'mph', step: 1, max: 260 },
+  { key: 'rainIn', cond: 'precipRateIn', label: 'Rain in the heaviest hour', unit: 'in', step: 0.05, max: 15 },
+  { key: 'snowIn', cond: 'snow12hIn', label: 'New snow', unit: 'in', step: 0.5, max: 100 },
+  { key: 'iceIn', cond: 'ice12hIn', label: 'Ice on trees and wires', unit: 'in', step: 0.05, max: 4 },
+];
+export const MINE_SOURCE = 'You, at your place (entered in the app)';
+
+/** A tidy entry { hour, ...fields } keeping only numbers in range, or null when no field is set. */
+export function cleanMine(e) {
+  if (!e) return null;
+  const hour = Math.round(Number(e.hour));
+  if (!(hour >= 0 && hour <= 23)) return null;
+  const out = { hour };
+  for (const f of MINE_FIELDS) {
+    const raw = e[f.key];
+    if (raw == null || raw === '') continue;
+    const v = Number(raw);
+    if (Number.isFinite(v) && v >= 0 && v <= f.max) out[f.key] = v;
+  }
+  return Object.keys(out).length > 1 ? out : null;
+}
+
+/** Your entry → one hour's conditions (it wins over station, model, warnings and reports). */
+export function applyMine(fc, e) {
+  for (const f of MINE_FIELDS) {
+    if (e[f.key] == null) continue;
+    fc.conditions[f.cond] = e[f.key];
+    fc.src[f.cond] = MINE_SOURCE;
+  }
+  if (e.hailIn != null && Array.isArray(fc.conditions.stormReports)) {
+    // hail reports nearby describe the same stones: what fell at your place replaces them
+    fc.conditions.stormReports = fc.conditions.stormReports.filter((r) => r.kind !== 'hail');
+  }
+  if (e.rainIn != null) {
+    // a rain gauge measures rain: no snow multiplier, no cap for frozen precipitation
+    fc.conditions.precipTypes = e.rainIn > 0 ? ['rain'] : [];
+    fc.src.precipTypes = MINE_SOURCE;
+    delete fc.conditions.precipFrozenCapIn;
+  }
+}
+
+/** "2 in hail · 60 mph gust" for an entry. */
+export function describeMine(e) {
+  const n = (v) => String(Number(v.toFixed(2)));
+  return MINE_FIELDS.filter((f) => e?.[f.key] != null).map((f) => {
+    const v = e[f.key];
+    if (f.key === 'hailIn') return v > 0 ? `${n(v)} in hail` : 'no hail';
+    if (f.key === 'gustMph') return `${n(v)} mph gust`;
+    if (f.key === 'rainIn') return v > 0 ? `${n(v)} in of rain in an hour` : 'no rain';
+    if (f.key === 'snowIn') return v > 0 ? `${n(v)} in of new snow` : 'no new snow';
+    return v > 0 ? `${n(v)} in of ice` : 'no ice';
+  }).join(' · ');
+}
+
+/**
  * Storm reports that belong to hour [t, t+1h): events (tornado, hail, wind,
  * flooding) that happened in that hour, and totals (rain, snow, ice) reported
  * within the 12-hour window around it, matching the 12-h snow and ice windows.
@@ -595,6 +658,10 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     } else if (st) takeHail(fc.conditions, fc.src, st);
     fc.conditions.stormReports = reports;
     if (fc.conditions.stormReports) fc.src.stormReports = SOURCE_NAMES.stormReports;
+    // what you entered for your place wins for its hour
+    const mine = snap.mine?.[day];
+    const mineHour = mine != null && localParts(t, tz).h === mine.hour;
+    if (mineHour) applyMine(fc, mine);
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     if (r.missing.includes('thermal')) continue; // no data for this hour
     if (!days.has(day)) days.set(day, { day, n: 0, sum: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
@@ -603,6 +670,7 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     d.sum += r.score;
     d.last = t;
     if (ob) d.measured++;
+    if (mineHour) d.mine = mine;
     // Compact hourly record (for zooming into a day): time, score, band, top 3 factors as [key, points].
     d.hourly.push({
       t, s: Math.round(r.score * 10) / 10, b: r.band.key,
@@ -630,6 +698,7 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     },
     low: { t: d.low.t, hour: localParts(d.low.t, tz).h, score: d.low.score, band: d.low.band },
     hourly: d.hourly,
+    ...(d.mine ? { mine: d.mine } : {}), // what you entered for your place, if it counted
   }));
 }
 

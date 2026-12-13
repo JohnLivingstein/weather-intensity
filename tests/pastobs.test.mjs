@@ -347,3 +347,56 @@ test('a rebuilt day with an unconfirmed hail warning scores no hail points, a co
   assert.equal(hit.hail.points, 17.5, 'confirmed: the warning\'s 1.25 in counts, 10 × (1.25² − 0.25) ÷ 0.75');
   assert.ok(hit.day.peak.score > none.day.peak.score);
 });
+
+test('what you entered for your place replaces every other source for its hour', async () => {
+  const { cleanMine, describeMine, MINE_SOURCE } = await import('../js/report.js');
+  const t = Date.parse('2026-05-17T22:00:00Z'); // 6 PM in Michigan; this test's clock is UTC, so hour 22
+  const times = []; for (let k = -30; k <= 30; k++) times.push(t + k * 3600e3);
+  const series = (v) => times.map(() => v);
+  const om = {
+    times, index: new Map(times.map((x, i) => [x, i])),
+    temperature_2m: series(75), relative_humidity_2m: series(60), dew_point_2m: series(60), wind_speed_10m: series(8),
+    wind_gusts_10m: series(15), precipitation: series(0), snowfall: series(0), visibility: series(10),
+    cloud_cover: series(100), pressure_msl: series(1010), weather_code: series(3),
+  };
+  const pastAlerts = [{ event: 'Tornado Warning', onset: '2026-05-17T22:07:00Z', ends: '2026-05-17T22:45:00Z', maxHailSizeIn: 1.75 }];
+  const stormReports = [{ t: t + 13 * 60e3, kind: 'hail', magnitude: 1.75, distanceMi: 4.6, dir: 'E' }];
+  const run = (mine) => {
+    const dayStart = Date.parse('2026-05-17T00:00:00Z');
+    const [day] = scoreDays({ om, aq: null, grid: null, fetchedAt: t, pastAlerts, stormReports, mine }, 'UTC', dayStart, dayStart + 24 * 3600e3)
+      .filter((d) => d.day === '2026-05-17');
+    return day;
+  };
+  const f = (day, key) => day.peak.factors.find((x) => x.key === key);
+  const before = run(undefined);
+  assert.equal(f(before, 'hail').points, 37.5, 'the confirmed warning: 1.75 in');
+  assert.equal(before.mine, undefined);
+
+  // May 17: 2 in at the house, and a 60 mph gust, in the 22:00 hour
+  const entry = cleanMine({ hour: '22', hailIn: '2', gustMph: '60', rainIn: '', snowIn: 'x' });
+  assert.deepEqual(entry, { hour: 22, hailIn: 2, gustMph: 60 });
+  const after = run({ '2026-05-17': entry });
+  assert.equal(f(after, 'hail').points, 50, '2 in: 10 × 5');
+  assert.equal(f(after, 'hail').source, MINE_SOURCE);
+  assert.equal(f(after, 'gust').display, '60 mph');
+  assert.equal(f(after, 'gust').source, MINE_SOURCE);
+  assert.ok(after.peak.score > before.peak.score);
+  assert.deepEqual(after.mine, entry);
+  // other hours keep their own sources
+  const other = after.hourly.find((x) => x.t === t - 3 * 3600e3);
+  assert.equal(other.s, before.hourly.find((x) => x.t === t - 3 * 3600e3).s);
+
+  // 0 is an entry: no hail here, whatever the warning and reports said
+  const none = run({ '2026-05-17': cleanMine({ hour: 22, hailIn: 0 }) });
+  assert.equal(f(none, 'hail').points, 0);
+  assert.equal(f(before, 'stormReports').points, 0, 'the 2 in report adds nothing past the Hail factor');
+  assert.equal(f(none, 'stormReports')?.points ?? 0, 0, 'nor once you say no hail fell at your place');
+  // a rain gauge reading is rain
+  const wet = run({ '2026-05-17': cleanMine({ hour: 22, rainIn: 1.5 }) });
+  assert.equal(f(wet, 'precip').points, 18 * 5, '1.5 in/hr = 5 × the 0.30 in/hr reference');
+
+  assert.equal(cleanMine({ hour: 22 }), null, 'nothing entered');
+  assert.equal(cleanMine({ hour: 24, hailIn: 1 }), null, 'no such hour');
+  assert.deepEqual(cleanMine({ hour: 3, hailIn: 9, gustMph: 300, iceIn: 0.5 }), { hour: 3, iceIn: 0.5 }, 'out-of-range numbers are dropped');
+  assert.equal(describeMine({ hour: 18, hailIn: 2, gustMph: 60, snowIn: 0 }), '2 in hail · 60 mph gust · no new snow');
+});
