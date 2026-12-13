@@ -152,25 +152,39 @@ export const THERMAL = {
   heatReferenceF: 105,      // NWS Extreme Heat Warning heat index (Great Lakes offices)
 };
 export const PRECIP_REFERENCE_IN_HR = 0.30; // NWS/AMS "heavy rain" rate
-// Wind is scored on speed squared, like hail on size squared: the force wind puts
-// on a wall (what building codes design for) grows with the square of its speed,
-// so a 231 mph gust pushes about 16× as hard as a 58 mph one. The benchmarks are
-// the same NWS criteria as before: 58 mph gusts and 40 mph sustained still earn
-// exactly the full weight.
+// Wind counts by its speed up to the NWS warning level, the way it is felt, and by
+// speed squared beyond it, like hail by size squared: the force wind puts on a
+// wall (what building codes design for) grows with the square of its speed, so a
+// 231 mph gust pushes about 16× as hard as a 58 mph one. The two meet at the
+// benchmark: 58 mph gusts and 40 mph sustained earn exactly the full weight.
+// (v31–v36 used speed² all the way down, which made a 30 mph gust count 40% less.)
 export const WIND = {
   gust: { onsetMph: 15, referenceMph: 58 },      // NWS High Wind Warning / severe-thunderstorm gust
   sustained: { onsetMph: 10, referenceMph: 40 }, // NWS High Wind Warning sustained
 };
-/** A wind factor's measure: speed² against onset² and reference² (mph). */
+/**
+ * A wind factor's measure: plain mph up to the reference, speed² against onset²
+ * and reference² above it. Both give s = 1 at the reference, so the scale is one
+ * unbroken line that steepens there.
+ */
 function windMeasure(mph, { onsetMph, referenceMph }) {
   const v = Math.max(0, mph);
+  const force = v > referenceMph;
   return {
-    value: v * v, onset: onsetMph ** 2, reference: referenceMph ** 2,
+    value: force ? v * v : v, onset: force ? onsetMph ** 2 : onsetMph, reference: force ? referenceMph ** 2 : referenceMph,
     display: `${fmt(mph, 0)} mph`,
-    scaleNote: `onset ${onsetMph} → severe ${referenceMph} mph, scored on speed² (wind force)`,
+    scaleNote: `onset ${onsetMph} → severe ${referenceMph} mph; past ${referenceMph} mph scored on speed² (wind force)`,
     speedMph: v,
   };
 }
+// Wind-driven rain: being soaked in wind at 50 °F or colder strips body heat
+// fast (wet clothing loses most of its insulation, and wind carries the heat
+// away), which is why outdoor-safety guidance names cold, wet, windy weather in
+// the 30s and 40s as hypothermia weather. The bonus multiplies the gust share by
+// a "cold rain" share: how wet (full at steady light rain, 0.04 in/hr or about
+// 1 mm an hour: more rain doesn't make you wetter, and the Precipitation factor
+// still counts it) × how cold (full at 50 °F or below, nothing from 60 °F).
+export const COLD_RAIN = { wetIn: 0.04, coldF: 50, mildF: 60 };
 // Hail is scored on the stone's size squared: damage climbs much faster than
 // width (a 2 in stone carries about 16× the energy of a 1 in one), and size²
 // is the middle ground that keeps softball hail below a hurricane eyewall.
@@ -228,7 +242,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'gust', label: 'Wind gusts', weight: 8, unit: 'mph² (speed squared)',
+    key: 'gust', label: 'Wind gusts', weight: 8, unit: 'mph (speed² past 58 mph)',
     inputs: ['gustMph'],
     measure(c) {
       const g = c.gustMph ?? c.windMph;
@@ -237,7 +251,7 @@ export const IMPACT_FACTORS = [
     },
   },
   {
-    key: 'wind', label: 'Sustained wind', weight: 5, unit: 'mph² (speed squared)',
+    key: 'wind', label: 'Sustained wind', weight: 5, unit: 'mph (speed² past 40 mph)',
     inputs: ['windMph'],
     measure(c) {
       if (c.windMph == null) return null;
@@ -369,6 +383,15 @@ export const COMBINATIONS = [
     why: 'downpours in thunderstorms flood roads quickly',
     parts: (x) => [x.rainRate, x.thunder],
   },
+  {
+    // Its cold-rain share stops at 1 (soaked is soaked), unlike the others' rain and snow
+    // shares, so its weight is larger: steady cold rain with 58 mph gusts adds 40.
+    key: 'windRain', label: 'Wind-driven rain (gusts × cold rain)', weight: 40, aName: 'gusts', bName: 'cold rain',
+    why: 'wind drives cold rain through clothing and carries body heat away: hypothermia weather',
+    parts: (x) => [x.gust, x.coldRain?.share ?? null],
+    detail: (x) => x.coldRain && `how wet ${fmt(x.coldRain.wet, 3)} (${fmt(x.coldRain.rainIn, 3)} in/hr of rain ÷ ${COLD_RAIN.wetIn}, at most 1)`
+      + ` × how cold ${fmt(x.coldRain.cold, 3)} (${fmt(x.coldRain.tempF, 0)}°F: 1 at ${COLD_RAIN.coldF}°F or colder, 0 at ${COLD_RAIN.mildF}°F)`,
+  },
 ];
 
 /**
@@ -387,7 +410,12 @@ function comboInputs(c, byKey) {
   const p = precipParts(c);
   const snowWater = p && p.m?.type === 'snow' ? p.typed : rate;
   const rainWater = raining ? rate : p ? p.asRain : 0;
+  // cold rain: how wet × how cold, for the wind-driven-rain bonus
+  const tempF = c.tempF ?? c.feelsLikeF;
+  const wet = rate == null ? null : Math.min(1, (rainWater || 0) / COLD_RAIN.wetIn);
+  const cold = tempF == null ? null : Math.min(1, Math.max(0, (COLD_RAIN.mildF - tempF) / (COLD_RAIN.mildF - COLD_RAIN.coldF)));
   return {
+    coldRain: wet == null || cold == null ? null : { share: wet * cold, wet, cold, rainIn: rainWater || 0, tempF },
     gust: s('gust'), ice: s('ice'), thunder: s('thunder'), newSnow: s('snow'),
     snowRate: rate == null ? null : snowing ? (snowWater * PRECIP_TYPES.snow.multiplier) / PRECIP_REFERENCE_IN_HR : 0,
     rainRate: rate == null ? null : (rainWater || 0) / PRECIP_REFERENCE_IN_HR,
@@ -712,6 +740,7 @@ export function computeImpact(c, opts = {}) {
       ...base, missing: false, a, b, s: prod, points: k.weight * prod,
       display: `${k.aName} ${fmt(a, 2)} × ${k.bName} ${fmt(b, 2)}`,
       scaleNote: `bonus = ${k.weight} × ${k.aName} × ${k.bName}, because ${k.why}`,
+      ...(k.detail ? { bDetail: k.detail(x) || undefined } : {}),
     });
   }
 

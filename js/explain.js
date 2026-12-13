@@ -108,7 +108,13 @@ function measuredText(f, unit, d) {
     }
     case 'gust':
     case 'wind': {
-      if (!windSquared(f)) return unit(num(f.value, d));
+      if (!windSquared(f)) {
+        const w = f.key === 'gust' ? WIND.gust : WIND.sustained;
+        // below the warning level wind counts by its speed (rows saved v31–v36 used speed² throughout)
+        return f.reference === w.referenceMph && f.value <= w.referenceMph
+          ? `${unit(num(f.value, d))}, counted by its speed up to ${w.referenceMph} mph (past it, by speed², its force)`
+          : unit(num(f.value, d));
+      }
       const v = f.speedMph ?? Math.sqrt(f.value);
       return `${num(v, 2)} mph, scored on speed² (wind force): ${num(v, 2)} × ${num(v, 2)} = ${num(f.value, d)}`;
     }
@@ -118,8 +124,10 @@ function measuredText(f, unit, d) {
 }
 
 /**
- * The benchmarks of a wind factor scored on speed² (version 31 on), or null for
- * one saved earlier, which was scored on plain mph and is explained that way.
+ * The benchmarks of a wind factor scored on speed², or null for one scored on
+ * plain mph, which is explained that way. Since v37 wind is scored on speed²
+ * only past the warning level (58 mph gusts, 40 mph sustained); v31–v36 scored
+ * all of it on speed², and rows saved before v31 none of it.
  */
 function windSquared(f) {
   const w = f.key === 'gust' ? WIND.gust : f.key === 'wind' ? WIND.sustained : null;
@@ -221,7 +229,9 @@ function explainCombo(f) {
   if (f.a == null || f.b == null) {
     return { status: f.points > 0 ? 'scoring' : 'zero', steps: [], verdict: `${f.scaleNote || ''}. Saved before the step-by-step view, so only its points were kept.` };
   }
-  const bNote = f.key === 'blowingSnow' ? ' (falling rate at the snow multiplier + new snow, each as s)' : '';
+  const bNote = f.key === 'blowingSnow' ? ' (falling rate at the snow multiplier + new snow, each as s)'
+    : f.bDetail ? `: ${f.bDetail}` : '';
+  const capped = f.key === 'windRain'; // its cold-rain share stops at 1
   return {
     status: f.points > 0 ? 'scoring' : 'zero',
     steps: [
@@ -229,7 +239,9 @@ function explainCombo(f) {
       { label: `${cap(bName)} (s)`, text: `${fixed(f.b, 3)}${bNote}` },
       { label: 'Bonus', text: `weight × ${aName} × ${bName} = ${f.weight} × ${fixed(f.a, 3)} × ${fixed(f.b, 3)} = ${fixed(f.points, 2)}`, math: true },
     ],
-    verdict: `Counts only when both are happening, ${why}. With both at severe (s = 1) it adds ${f.weight}; with both at twice severe, 4 × ${f.weight}.`,
+    verdict: capped
+      ? `Counts only when both are happening, ${why}. Cold rain stops at 1 (soaked is soaked), so steady rain at 50 °F or colder with 58 mph gusts adds ${f.weight}, and only stronger wind adds more.`
+      : `Counts only when both are happening, ${why}. With both at severe (s = 1) it adds ${f.weight}; with both at twice severe, 4 × ${f.weight}.`,
   };
 }
 
