@@ -175,27 +175,9 @@ button { font: inherit; color: inherit; }
 .chart svg:focus { outline: none; }
 .chart svg:focus-visible { outline: 2px solid var(--text); outline-offset: 4px; border-radius: 4px; }
 
-/* Forecast uncertainty on the 7-day chart: solid = up to the likely low,
-   faded = may not get there, grey = could go higher. The low line has a dark
-   (light mode: white) casing so it reads on every band colour. */
-.chart .range-maybe { fill: var(--surface); opacity: 0.42; }
-.chart .range-above { fill: var(--text); opacity: 0.2; }
-.chart .range-high, .chart .range-low, .chart .range-low-case { fill: none; stroke-linejoin: round; }
-.chart .range-high { stroke: var(--text-3); stroke-width: 1; }
-.chart .range-low { stroke: var(--text); stroke-width: 2; }
-.chart .range-low-case { stroke: var(--surface); stroke-width: 5; }
-.chart .bracket, .chart .bracket-case { fill: none; }
-.chart .bracket { stroke: var(--text); stroke-width: 2; }
-.chart .bracket-case { stroke: var(--surface); stroke-width: 6; }
-/* Its key: one small column showing the same three parts */
-.range-key { list-style: none; display: flex; flex-wrap: wrap; gap: 4px 14px; margin: 10px 0 0; padding: 0; font-size: 13px; color: var(--text-2); }
-.range-key[hidden] { display: none; }
-.range-key li { display: inline-flex; align-items: center; gap: 6px; }
-.range-key .k { width: 16px; height: 12px; flex: none; }
-.range-key .k-low { height: 2px; background: var(--text); }
-.range-key .k-maybe { background: var(--band-calm); opacity: 0.58; border-radius: 2px; }
-.range-key .k-above { background: color-mix(in srgb, var(--text) 20%, transparent); border-top: 1px solid var(--text-3); }
-.fs-side .range-key { margin: 0; font-size: 12px; gap: 4px 12px; }
+/* Forecast uncertainty band on the 7-day chart */
+.chart .range-band { fill: var(--text); opacity: 0.16; }
+.chart .range-top { fill: none; stroke: var(--text-2); stroke-width: 1; opacity: 0.8; }
 .day-pm { font-size: 11px; color: var(--text-2); font-variant-numeric: tabular-nums; line-height: 1; }
 .day-avg { font-size: 10px; color: var(--text-2); font-variant-numeric: tabular-nums; line-height: 1; white-space: nowrap; }
 .day-avg-line { margin: 4px 0; font-size: 14px; color: var(--text-2); }
@@ -418,8 +400,6 @@ body.fs-open { overflow: hidden; }
 .chart-readout .ro-pts { flex: none; color: var(--text); font-weight: 700; font-variant-numeric: tabular-nums; }
 .chart-readout .tip-sub, .chart-readout .ro-main > div:nth-child(2) { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .chart-readout .tip-val { font-size: 30px; font-weight: 800; color: var(--text); line-height: 1.1; }
-.chart-readout .tip-val { white-space: nowrap; }
-.chart-readout .ro-when { font-size: 14px; font-weight: 600; margin-left: 4px; }
 .chart-readout .tip-key { display: inline-block; width: 14px; height: 4px; border-radius: 2px; background: var(--band); vertical-align: middle; margin-right: 6px; }
 .chart-readout .ro-main > div:nth-child(2) { color: var(--text); font-weight: 600; }
 .fs-legend { margin: 0; font-size: 12px; gap: 4px 10px; }
