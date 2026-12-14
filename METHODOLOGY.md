@@ -424,9 +424,9 @@ The weather factors say how rough it is to stand outside; they don't say whether
 - **Points:**
 
   ```
-  slick units  = slickness × (1 − miles ÷ 40)           worst station within 40 mi
-  crash units  = Σ 0.1 × (1 − miles ÷ 25)               each crash within 25 mi, only on wintry roads
-  points       = 30 × (slick units + crash units)
+  slick units = slickness × (1 − miles ÷ 40)   worst station, 40 mi
+  crash units = Σ 0.1 × (1 − miles ÷ 25)       crashes, 25 mi, wintry only
+  points      = 30 × (slick units + crash units)
   ```
 
   Ice on the road at your location adds 30 points; ice reported 20 mi away adds 15. A crash at your location adds 3, one 12.5 mi away 1.5.
