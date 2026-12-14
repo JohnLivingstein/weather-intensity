@@ -158,22 +158,25 @@ export const PRECIP_REFERENCE_IN_HR = 0.30; // NWS/AMS "heavy rain" rate
 // 231 mph gust pushes about 16× as hard as a 58 mph one. The two meet at the
 // benchmark: 58 mph gusts and 40 mph sustained earn exactly the full weight.
 // (v31–v36 used speed² all the way down, which made a 30 mph gust count 40% less.)
+// Below the warning level wind starts counting at lightOnsetMph (since v38: a
+// 10 mph gust or a 5 mph breeze is already felt); the force scale past it keeps
+// its own zero point, onsetMph, so strong winds score exactly as before.
 export const WIND = {
-  gust: { onsetMph: 15, referenceMph: 58 },      // NWS High Wind Warning / severe-thunderstorm gust
-  sustained: { onsetMph: 10, referenceMph: 40 }, // NWS High Wind Warning sustained
+  gust: { onsetMph: 15, lightOnsetMph: 10, referenceMph: 58 },     // NWS High Wind Warning / severe-thunderstorm gust
+  sustained: { onsetMph: 10, lightOnsetMph: 5, referenceMph: 40 }, // NWS High Wind Warning sustained
 };
 /**
  * A wind factor's measure: plain mph up to the reference, speed² against onset²
  * and reference² above it. Both give s = 1 at the reference, so the scale is one
  * unbroken line that steepens there.
  */
-function windMeasure(mph, { onsetMph, referenceMph }) {
+function windMeasure(mph, { onsetMph, lightOnsetMph, referenceMph }) {
   const v = Math.max(0, mph);
   const force = v > referenceMph;
   return {
-    value: force ? v * v : v, onset: force ? onsetMph ** 2 : onsetMph, reference: force ? referenceMph ** 2 : referenceMph,
+    value: force ? v * v : v, onset: force ? onsetMph ** 2 : lightOnsetMph, reference: force ? referenceMph ** 2 : referenceMph,
     display: `${fmt(mph, 0)} mph`,
-    scaleNote: `onset ${onsetMph} → severe ${referenceMph} mph; past ${referenceMph} mph scored on speed² (wind force)`,
+    scaleNote: `onset ${lightOnsetMph} → severe ${referenceMph} mph; past ${referenceMph} mph scored on speed² (wind force)`,
     speedMph: v,
   };
 }

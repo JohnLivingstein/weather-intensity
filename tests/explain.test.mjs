@@ -37,10 +37,10 @@ test('visibility (lower is worse) is written so both parts stay positive', () =>
 });
 
 test('a factor below its onset says why it adds 0', () => {
-  const f = computeImpact(SCENARIOS.mildSunny.conditions).factors.find((x) => x.key === 'gust');
+  const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, gustMph: 8 }).factors.find((x) => x.key === 'gust');
   const x = explainImpactFactor(f);
   assert.equal(x.status, 'zero');
-  assert.match(step(x, 'Share of the way').text, /\(10 − 15\) ÷ \(58 − 15\) = −5 ÷ 43 = −0\.116, below where it starts, so s = 0/);
+  assert.match(step(x, 'Share of the way').text, /\(8 − 10\) ÷ \(58 − 10\) = −2 ÷ 48 = −0\.042, below where it starts, so s = 0/);
   assert.match(x.verdict, /adds 0 points/);
 });
 
@@ -144,7 +144,7 @@ test('wind past the warning level is worked on speed², against the squared benc
   const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, gustMph: 231 }).factors.find((x) => x.key === 'gust');
   const x = explainImpactFactor(f);
   assert.equal(step(x, 'Now').text, '231 mph, scored on speed² (wind force): 231 × 231 = 53361');
-  assert.equal(step(x, 'Starts counting at').text, '15 mph: speed² = 225');
+  assert.equal(step(x, 'Starts counting at').text, '15 mph: speed² = 225 (the force scale\'s zero; below 58 mph wind counts from 10 mph)');
   assert.equal(step(x, 'Severe').text, '58 mph (NWS High Wind Warning): speed² = 3364');
   assert.equal(step(x, 'Share of the way').text, '(53361 − 225) ÷ (3364 − 225) = 53136 ÷ 3139 = 16.928');
   assert.deepEqual([x.scale.start, x.scale.severe], ['15 mph', '58 mph']);
@@ -157,9 +157,9 @@ test('wind below the warning level is worked on plain mph (since v37)', () => {
   const f = computeImpact({ ...SCENARIOS.mildSunny.conditions, gustMph: 29 }).factors.find((x) => x.key === 'gust');
   const x = explainImpactFactor(f);
   assert.equal(step(x, 'Now').text, '29 mph, counted by its speed up to 58 mph (past it, by speed², its force)');
-  assert.equal(step(x, 'Starts counting at').text, '15 mph');
+  assert.equal(step(x, 'Starts counting at').text, '10 mph');
   assert.equal(step(x, 'Severe').text, '58 mph (NWS High Wind Warning)');
-  assert.equal(step(x, 'Share of the way').text, '(29 − 15) ÷ (58 − 15) = 14 ÷ 43 = 0.326');
+  assert.equal(step(x, 'Share of the way').text, '(29 − 10) ÷ (58 − 10) = 19 ÷ 48 = 0.396');
 });
 
 test('a wind row saved before version 31 is explained in plain mph, as it was scored', () => {
@@ -191,6 +191,6 @@ test('the wind-driven rain bonus shows how wet and how cold, and that cold rain 
   const x = explainImpactFactor(r.factors.find((f) => f.key === 'windRain'));
   assert.equal(x.status, 'scoring');
   assert.match(step(x, 'Cold rain').text, /^0\.750: how wet 0\.750 .* × how cold 1\.000/);
-  assert.equal(step(x, 'Bonus').text, 'weight × gusts × cold rain = 40 × 0.326 × 0.750 = 9.77');
+  assert.equal(step(x, 'Bonus').text, 'weight × gusts × cold rain = 40 × 0.396 × 0.750 = 11.88');
   assert.match(x.verdict, /Cold rain stops at 1 \(soaked is soaked\)/);
 });

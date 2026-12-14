@@ -137,7 +137,7 @@ function windSquared(f) {
 function onsetText(f, unit, d) {
   if (f.key === 'hail') return `${num(HAIL.onsetIn)} in (marble): size² = ${num(f.onset, d)}`;
   const w = windSquared(f);
-  if (w) return `${num(w.onsetMph)} mph: speed² = ${num(f.onset, d)}`;
+  if (w) return `${num(w.onsetMph)} mph: speed² = ${num(f.onset, d)} (the force scale's zero; below ${num(w.referenceMph)} mph wind counts from ${num(w.lightOnsetMph)} mph)`;
   if (f.key === 'thermal') {
     const cold = thermalSide(f) === 'cold';
     return `${num(f.onset, d)}° from ${COMFORT_POINT_F}°F (${num(cold ? COMFORT_POINT_F - f.onset : COMFORT_POINT_F + f.onset)}°F feels-like)`;

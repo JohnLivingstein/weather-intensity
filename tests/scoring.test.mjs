@@ -156,10 +156,10 @@ for (const [key, field, onset, e, dir] of LINEAR_CASES) {
 }
 
 test('wind counts by speed up to the warning level and by speed² past it', () => {
-  for (const [key, field, onset, ref] of [['gust', 'gustMph', 15, 58], ['wind', 'windMph', 10, 40]]) {
+  for (const [key, field, onset, light, ref] of [['gust', 'gustMph', 15, 10, 58], ['wind', 'windMph', 10, 5, 40]]) {
     const at = (mph) => computeImpact({ ...CALM, [field]: mph });
-    // below the benchmark: plain mph, so double the excess speed, double the points
-    const half = (onset + ref) / 2, quarter = onset + (ref - onset) / 4;
+    // below the benchmark: plain mph from the light onset, so double the excess speed, double the points
+    const half = (light + ref) / 2, quarter = light + (ref - light) / 4;
     assert.ok(Math.abs(pts(at(half), key) - 2 * pts(at(quarter), key)) < 1e-9, `${key} linear in mph below ${ref}`);
     assert.ok(Math.abs(pts(at(half), key) - weight(key) / 2) < 1e-9, `${key} halfway in mph = half the weight`);
     // past it: speed², so double the excess of speed² over onset², double the points
@@ -168,7 +168,8 @@ test('wind counts by speed up to the warning level and by speed² past it', () =
     const p1 = pts(at(speed(1.5 * base)), key), p2 = pts(at(speed(3 * base)), key);
     assert.ok(Math.abs(p2 - 2 * p1) < 1e-9, `${key}: ${p1} → ${p2}`);
     // the benchmarks: at onset 0, at the NWS criterion exactly the full weight, from either side
-    assert.equal(pts(at(onset), key), 0);
+    assert.equal(pts(at(light), key), 0);
+    assert.ok(pts(at(onset), key) > 0, `${key} already counts at ${onset} mph (since v38)`);
     assert.ok(Math.abs(pts(at(ref), key) - weight(key)) < 1e-9, `${key} at ${ref} mph = full weight`);
     assert.ok(Math.abs(pts(at(ref + 1e-9), key) - weight(key)) < 1e-6, `${key} has no jump at ${ref} mph`);
   }
@@ -178,7 +179,7 @@ test('wind counts by speed up to the warning level and by speed² past it', () =
   assert.equal(record.speedMph, 231);
   assert.equal(record.display, '231 mph');
   // below the benchmark it counts as plain mph, above it more
-  assert.ok(Math.abs(pts(computeImpact({ ...CALM, gustMph: 40 }), 'gust') - 8 * (40 - 15) / 43) < 1e-9);
+  assert.ok(Math.abs(pts(computeImpact({ ...CALM, gustMph: 40 }), 'gust') - 8 * (40 - 10) / 48) < 1e-9);
   assert.ok(pts(computeImpact({ ...CALM, gustMph: 80 }), 'gust') > 8 * (80 - 15) / 43);
 });
 
@@ -325,15 +326,15 @@ test('combination bonuses: wind and snow together score more than wind + snow ap
   assert.ok(bonus.points > 0);
   assert.ok(Math.abs(together.raw - (apart + bonus.points)) < 1e-9, 'together = apart + the bonus');
   // bonus = weight × s_gust × the larger of s_snowfall and s_new_snow (adding both counted the same snow twice)
-  const sGust = (40 - 15) / (58 - 15), sSnow = Math.max((0.08 * 6) / 0.30, 10 / 6);
+  const sGust = (40 - 10) / (58 - 10), sSnow = Math.max((0.08 * 6) / 0.30, 10 / 6);
   assert.ok(Math.abs(bonus.points - 10 * sGust * sSnow) < 1e-9);
 });
 
 test('combination bonuses stay linear in each hazard when the other is held fixed', () => {
   const base = { ...CALM, precipRateIn: 0.05, precipTypes: ['snow'] };
-  // below 58 mph gusts count by speed, so the bonus is a straight line in the excess over 15 mph
+  // below 58 mph gusts count by speed, so the bonus is a straight line in the excess over 10 mph
   const g = (mph) => combo(computeImpact({ ...base, gustMph: mph }), 'blowingSnow').points;
-  assert.ok(Math.abs(g(45) - 2 * g(30)) < 1e-9, 'double the gust excess, double the bonus');
+  assert.ok(Math.abs(g(50) - 2 * g(30)) < 1e-9, 'double the gust excess, double the bonus');
   // past 58 mph, on speed²: a straight line in the excess of speed² over 15²
   const g2 = (excess) => g(Math.sqrt(15 ** 2 + excess));
   assert.ok(Math.abs(g2(8000) - 2 * g2(4000)) < 1e-9, 'past severe: double the speed² excess, double the bonus');
@@ -359,7 +360,7 @@ test('combination bonuses: each pair is wired to the right hazards', () => {
 test('wind-driven rain: gusts × cold rain, where cold rain = how wet × how cold', () => {
   const raw = { ...CALM, tempF: 48, gustMph: 29, precipRateIn: 0.03, precipTypes: ['rain'] };
   const at = (o) => combo(computeImpact({ ...raw, ...o }), 'windRain');
-  const sGust = (29 - 15) / (58 - 15);
+  const sGust = (29 - 10) / (58 - 10);
   // Dec 12, 2026, 9 PM at Caro: 48 °F, gusts 29 mph, light rain
   assert.ok(Math.abs(at({}).points - 40 * sGust * (0.03 / 0.04) * 1) < 1e-9);
   assert.equal(at({}).b, 0.75);
@@ -372,7 +373,7 @@ test('wind-driven rain: gusts × cold rain, where cold rain = how wet × how col
   assert.equal(at({ tempF: 60 }).points, 0);
   assert.equal(at({ tempF: 78 }).points, 0, 'a warm thunderstorm gets the storm bonuses instead');
   // it needs both: no wind past onset, or nothing falling, or only snow, adds nothing
-  assert.equal(at({ gustMph: 12, windMph: 8 }).points, 0);
+  assert.equal(at({ gustMph: 9, windMph: 4 }).points, 0);
   assert.equal(at({ precipRateIn: 0, precipTypes: [] }).points, 0);
   assert.equal(at({ tempF: 30, precipTypes: ['snow'] }).points, 0, 'snow and wind is blowing snow');
   // steady cold rain with 58 mph gusts adds its full weight; stronger wind keeps adding
