@@ -9,6 +9,7 @@ import {
 } from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import { aqiSource, AQ_NOW_MAX_AGE_H } from './airnow.js';
+import { roadsSummary } from './roads.js';
 import {
   gridValueAt, gridRateAt, gridAmountBetween, gridWeatherAt, omValueAt, omHourEndingValue,
   omSumBetween, pressureChange3h, precipTypeFromWmo, localParts, REFERENCE_KM,
@@ -28,8 +29,12 @@ export const SOURCE_NAMES = {
   ens: 'Open-Meteo ensembles (GFS, ECMWF, ICON, GEM, UKMO)',
   pastObs: 'Past station measurements (IEM)', pastAlerts: 'Past NWS alerts (IEM)',
   stormReports: 'NWS storm reports (IEM)',
+  rwis: 'Road weather stations (state DOT, via IEM)',
+  midrive: 'MDOT Mi Drive crashes and plows',
   airnow: 'AirNow air quality monitors (EPA)',
 };
+// Road sources are only listed where they were looked up (Mi Drive is Michigan only).
+const ROAD_SOURCES = { rwis: true, midrive: true };
 export const HISTORY_DAYS = 30;
 
 // Which sources can supply each Impact factor (used to explain gaps).
@@ -335,6 +340,10 @@ export function currentConditions(snap, now) {
 
   c.stormReports = reportsForNow(snap.stormReports, now);
   if (c.stormReports) src.stormReports = SOURCE_NAMES.stormReports;
+  if (snap.roads) {
+    c.roads = snap.roads;
+    src.roads = [snap.roads.stations ? SOURCE_NAMES.rwis : null, snap.roads.incidents ? SOURCE_NAMES.midrive : null].filter(Boolean).join(' + ');
+  }
 
   return {
     conditions: c,
@@ -352,7 +361,7 @@ export function currentConditions(snap, now) {
 
 /** Where a factor's value came from, given a conditions source map. */
 function sourceFor(f, src) {
-  let s = src[FACTOR_FIELD[f.key]] || null;
+  let s = src[FACTOR_FIELD[f.key] ?? f.key] || null;
   if (s && f.key === 'precip' && src.precipTypes && f.value > 0) s += ` · type: ${src.precipTypes}`;
   return s;
 }
@@ -566,7 +575,7 @@ function slimFactor(f, src, reason) {
     // the numbers "Show the math" needs
     value: f.value, onset: f.onset, reference: f.reference, multiplier: f.multiplier, precipType: f.precipType,
     precipIn: f.precipIn, asRainIn: f.asRainIn, precipTerms: f.precipTerms,
-    hailIn: f.hailIn, speedMph: f.speedMph, a: f.a, b: f.b, bDetail: f.bDetail, reports: f.reports,
+    hailIn: f.hailIn, speedMph: f.speedMph, a: f.a, b: f.b, bDetail: f.bDetail, reports: f.reports, roadDetail: f.roadDetail,
     source: f.missing ? undefined : sourceFor(f, src) || undefined,
     reason: f.missing ? (f.combo ? f.reason : reason(f.key)) : undefined,
   };
@@ -909,7 +918,7 @@ export function buildReport(snap, now = Date.now()) {
     tornadoDetection: a.tornadoDetection ?? undefined, maxHailSizeIn: a.maxHailSizeIn ?? undefined,
   }));
 
-  const sources = Object.keys(SOURCE_NAMES).filter((k) => k !== 'nws').map((k) => ({
+  const sources = Object.keys(SOURCE_NAMES).filter((k) => k !== 'nws' && (!(k in ROAD_SOURCES) || snap.roadsTried?.[k] || snap.errors?.[k])).map((k) => ({
     key: k, name: SOURCE_NAMES[k],
     ok: !(snap.errors?.[k] || ((k === 'grid' || k === 'obs') && snap.errors?.nws)),
     error: snap.errors?.[k] || ((k === 'grid' || k === 'obs') ? snap.errors?.nws : null) || null,
@@ -932,7 +941,8 @@ export function buildReport(snap, now = Date.now()) {
       aqPrefixes: snap.aqPrefixes || [],
     },
     impact, anomaly, hourly, alerts, sources,
-    conditions: cur.conditions,
+    roads: roadsSummary(snap.roads, cur.conditions),
+    conditions: { ...cur.conditions, roads: undefined },
   };
 }
 

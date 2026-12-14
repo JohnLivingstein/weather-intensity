@@ -4,6 +4,7 @@
 // checked by hand. The app renders these; the tests check them.
 
 import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, WIND, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, fmt } from './scoring.js';
+import { ROADS } from './roads.js';
 
 export const MINUS = '−';
 
@@ -186,6 +187,7 @@ export function sVerdict(s) {
  */
 export function explainImpactFactor(f) {
   if (f.combo) return explainCombo(f);
+  if (f.key === 'roads') return explainRoads(f);
   if (f.extra) return explainReports(f);
   if (f.missing) {
     return { status: 'missing', steps: [], verdict: 'No data right now, so it counts as 0 until data comes back.' };
@@ -268,6 +270,33 @@ function explainReports(f) {
     verdict: reps.length
       ? `What people actually reported nearby: tornadoes and hail within 5 miles, wind and flooding within ${radiusMi}. The strongest report of each kind counts, closer counts more, different kinds add up, and hail only adds what goes beyond the Hail size factor.`
       : `No storm reports nearby.`,
+  };
+}
+
+/** Slick roads nearby: the worst road sensor's slickness × closeness, plus crashes on wintry roads. */
+function explainRoads(f) {
+  const { pointsPerUnit, stationReachMi, crashReachMi, crashUnit } = ROADS;
+  const d = f.roadDetail || {};
+  const steps = [];
+  if (d.worst) {
+    const w = d.worst;
+    steps.push({
+      label: `${w.surface} at ${w.name}, ${num(w.distanceMi, 1)} mi ${w.dir}`,
+      text: `slickness ${num(w.slick, 1)} × closeness (1 − ${num(w.distanceMi, 1)} ÷ ${stationReachMi} = ${num(w.closeness, 3)}) = ${num(w.slick * w.closeness, 3)}`,
+      math: true,
+    });
+  }
+  if (d.crashCount) {
+    steps.push(d.wintry
+      ? { label: `${d.crashCount} crash${d.crashCount > 1 ? 'es' : ''} within ${crashReachMi} mi`, text: `each ${crashUnit} × closeness (1 − miles ÷ ${crashReachMi}), added up = ${num(d.crashUnits, 3)}`, math: true }
+      : { label: `${d.crashCount} crash${d.crashCount > 1 ? 'es' : ''} within ${crashReachMi} mi`, text: 'not counted: the roads aren\'t wintry, so these are ordinary traffic' });
+  }
+  if (d.worst || d.crashUnits) steps.push({ label: 'Points', text: `${pointsPerUnit} × ${num(f.s, 3)} = ${fixed(f.points, 2)}`, math: true });
+  const why = d.wintry ? ` Roads count as wintry here: ${d.why.join('; ')}.` : '';
+  return {
+    status: f.points > 0 ? 'scoring' : 'zero',
+    steps,
+    verdict: `What the pavement sensors in the road report (state DOT road weather stations): ice or snow on the road counts 1, slush, frost or a wet road at or below 32 °F counts 0.5, the worst station within ${stationReachMi} mi counts, closer counts more. Crashes (MDOT, Michigan) only add points when the roads are wintry; on dry or wet roads they're traffic, not weather.${why}`,
   };
 }
 

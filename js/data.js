@@ -6,6 +6,7 @@
 import { loadClimatology } from './climate.js';
 import { stormReportKind, STORM_REPORTS, PRECIP_TYPES } from './scoring.js';
 import { loadDailyAqi, makeFetchRange, hourlyLayerUrl, parseHourlyLayer, STATE_FIPS } from './airnow.js';
+import { loadRoadStations, loadMiDrive } from './roads.js';
 
 export const FALLBACK_LOCATION = { lat: 43.6282, lon: -83.5572 };
 
@@ -729,7 +730,26 @@ export async function loadSnapshot({ lat, lon, getJSON = makeGetJSON(), storage 
     }
   });
 
-  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart, layerPart, dailyAqPart]);
+  // Road conditions near you (score now only): the state's road weather stations, and in
+  // Michigan MDOT's incidents and snowplows (copied to this repository's data branch).
+  const roadsPart = nwsPart.then(async () => {
+    const state = snap.place?.state;
+    if (!state) return;
+    const [stations, midrive] = await Promise.allSettled([
+      loadRoadStations({ lat, lon, state, getJSON, now }),
+      state === 'MI' ? loadMiDrive({ lat, lon, getJSON, now }) : Promise.resolve(null),
+    ]);
+    if (stations.status === 'rejected') errors.rwis = stations.reason?.message;
+    if (midrive.status === 'rejected') errors.midrive = midrive.reason?.message;
+    const md = midrive.status === 'fulfilled' ? midrive.value : null;
+    const st = stations.status === 'fulfilled' ? stations.value : null;
+    snap.roadsTried = { rwis: true, midrive: state === 'MI' };
+    if (st == null && md == null) return;
+    snap.roads = { stations: st, incidents: md?.incidents ?? null, plows: md?.plows ?? null, midriveAt: md?.fetchedAt ?? null };
+    onProgress('roads');
+  });
+
+  await Promise.all([nwsPart, alertsPart, omPart, aqPart, climoPart, ensPart, pastPart, layerPart, dailyAqPart, roadsPart]);
   return snap;
 }
 

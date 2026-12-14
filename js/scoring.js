@@ -3,6 +3,8 @@
 // the unit tests and the live command-line check. Every number here is
 // documented in METHODOLOGY.md; keep the two in sync.
 
+import { roadsRow } from './roads.js';
+
 /* ------------------------------------------------------------------ */
 /* Core linear rule                                                    */
 /* ------------------------------------------------------------------ */
@@ -750,6 +752,10 @@ export function computeImpact(c, opts = {}) {
   // What actually happened nearby (only for hours where reports were looked up).
   const reportsRow = stormReportsRow(c.stormReports, { hailPoints: byKey.hail && !byKey.hail.missing ? byKey.hail.points : 0 });
   if (reportsRow) factors.push(reportsRow);
+
+  // Slick roads nearby (score now only: road sensors, and crashes on wintry roads).
+  const roadRow = roadsRow(c.roads, c);
+  if (roadRow) factors.push(roadRow);
 
   const raw = factors.reduce((sum, f) => sum + f.points, 0);
   let floor = alertFloorAt(c.alerts, opts.at ?? null, opts.span ?? 0);

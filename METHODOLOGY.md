@@ -10,6 +10,7 @@ The app shows two numbers:
 Neither score has an upper limit, and nothing flattens out near the top: there are no caps, clamps, logistic curves or tanh.
 
 - **Every single factor is linear.** It starts at 0 and rises in a straight line as conditions get worse. A factor twice as far past its benchmark scores twice as many points. Hail is measured by the stone's size², because its damage grows with the square (§2.4.1). Gusts and sustained wind count by their speed up to the NWS warning level, the way wind is felt (from a 10 mph gust or a 5 mph breeze), and by speed², the wind's force, past it (§2.3.1). The two meet at the benchmark, so the line only steepens there.
+- **Slick roads (§2.7.2)** add points for right now when the pavement sensors in the road report ice, snow or slush nearby, and crashes count only when the roads are wintry, so ordinary traffic doesn't move the score.
 - **Combination bonuses (§2.6)** add extra points when two hazards hit at once, such as wind with snow, or wind with cold rain. Each bonus multiplies the two factors, so it is still a straight line in either one while the other holds steady. When both worsen together, it grows faster than a straight line, which is the point.
 
 All the formulas, onsets, references and weights below are exactly what the code uses (`js/scoring.js`). The worked examples were printed by the real engine (`node scripts/examples.mjs`).
@@ -406,6 +407,37 @@ The station can be 10 miles away and storm reports only cover what someone filed
 
   The Tornado Warning sets this day's score (final = 100 + raw ÷ 4, §2.5), so 47.5 more hail points add a quarter of that, 11.9.
 
+#### 2.7.2 Slick roads nearby (since v39, right now only)
+
+The weather factors say how rough it is to stand outside; they don't say whether the roads have iced up. Since v39 the score for right now adds what the road itself reports.
+
+- **Road sensors.** State DOTs run road weather stations (RWIS) with sensors set into the pavement. Each reports the surface ("Dry", "Moist", "Wet", "Wet and chemically treated", "Slush", "Ice", "Snow"…) and the pavement temperature. The app reads them through the Iowa Environmental Mesonet (network `<state>_RWIS`), keeps stations within 60 mi that reported in the last 3 hours, and takes each station's worst lane sensor.
+- **Slickness of a reading:**
+
+  | Surface | Slickness |
+  |---|---|
+  | Ice, black ice, snow, ice/snow warning | 1 (0.5 if the pavement is above 34 °F: it is melting, or the sensor lags) |
+  | Slush, frost, ice/snow watch | 0.5 |
+  | Wet or moist at or below 32 °F, not treated | 0.5 |
+  | Dry, moist, wet, or chemically treated | 0 |
+
+- **Points:**
+
+  ```
+  slick units  = slickness × (1 − miles ÷ 40)           worst station within 40 mi
+  crash units  = Σ 0.1 × (1 − miles ÷ 25)               each crash within 25 mi, only on wintry roads
+  points       = 30 × (slick units + crash units)
+  ```
+
+  Ice on the road at your location adds 30 points; ice reported 20 mi away adds 15. A crash at your location adds 3, one 12.5 mi away 1.5.
+- **Weather or traffic?** Crashes come from MDOT's Mi Drive map (Michigan only). A crash counts only when the roads are **wintry**: a road sensor within 40 mi reads slick, or snow or ice is falling (or 0.1 in of snow or any ice fell in the last 12 hours) at 34 °F or below, or an MDOT plow within 25 mi is plowing (not just salting). Otherwise the crashes are listed as **traffic** and add nothing. Disabled vehicles, debris and flooding are listed but never scored (flooding is scored through storm reports, §2.7).
+- **Plows are evidence only.** Plows plowing make the roads count as wintry; they add no points themselves.
+- **Getting MDOT's data.** Mi Drive's feeds can't be read from a browser (MDOT sends no CORS header). A GitHub Actions job (`.github/workflows/roads.yml`, `scripts/fetch-roads.mjs`) copies the incidents and plow positions every 10 minutes to `roads.json` on the repository's `data` branch, which the app reads. A copy older than 45 minutes isn't used.
+- **Example (December 14, 2026, 3 PM).** Detroit: ice on I-75 at 12 Mile Rd (12 mi N, pavement 34 °F) gives 1 × (1 − 12.4 ÷ 40) = 0.69; two crashes within 25 mi on those wintry roads add 0.12; 30 × 0.81 = **24.3 points**. Akron at the same time: the nearest sensors (I-75 Zilwaukee Bridge 21 mi, I-675 24 mi) read moist at 35–37 °F and treated, so the roads add **0**, and the Roads panel says the roads are treated.
+- **Only right now.** Road sensors and incidents aren't archived in a form the app can use, so forecasts, history and looked-up days don't have this row.
+
+The **Roads nearby** card shows a one-line verdict (slick roads, wintry with crashes, crashes from ordinary traffic, treated, wet, or clear), the nearest road sensors with their surface, pavement temperature and age, MDOT incidents within 25 mi tagged as possibly weather-related, and how many plows are out.
+
 ### 2.8 Why these weights (and the changes I made)
 
 I started from your weights for every factor group, then trimmed them about 10% to make room for hail:
@@ -685,6 +717,8 @@ All sources are free and need no API keys.
 | Visibility forecast, pressure trend for the outlook, backup for everything | Open-Meteo Forecast API | Added because the NWS grid for this area has no visibility or pressure fields |
 | 30-year normals | Open-Meteo Archive API (ERA5) | Cached on the phone; downloaded about once a month per place |
 | Past station measurements, past NWS alerts | Iowa Environmental Mesonet (IEM), Iowa State University | Used for history and looked-up days |
+| Road surface and pavement temperature | State DOT road weather stations (RWIS) through the Iowa Environmental Mesonet | Right now only; within 40 mi; see §2.7.2 |
+| Crashes, other incidents, snowplows (Michigan) | MDOT Mi Drive, copied every 10 minutes by a GitHub Actions job to the repository's `data` branch | Right now only; within 25 mi; crashes count only on wintry roads |
 | What happened at your place | You, entered in the app (§2.7.1) | Past days only; kept on the phone; wins over every other source for its hour |
 
 **Which source wins, for right now:**
@@ -843,4 +877,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **A past day's AQI is the whole day's.** Beyond AirNow's last ~26 hours, each hour of a day gets that day's official AQI (24-hour PM2.5 and PM10, 8-hour ozone). Smoke that arrived in the afternoon therefore counts from midnight, which raises the day average more than the peak.
 - **The nearest monitor stands for your air.** Monitors can be 10–50 miles away; smoke and ozone are usually regional, but a local source (a nearby fire, a highway) can make them differ. Beyond 50 miles, or before late 2018, the model is used.
 - **Estimated visibility is coarse.** Past day 2 and in archives, visibility comes from seven steps of the precipitation rate, so a squall with brief whiteouts and steady snow look the same.
+- **Road sensors are few and far between.** Rural roads often have no sensor within 20 miles, and a sensor sees one spot on one highway. A sensor can read "Ice" on a bridge deck while the roads around it are only wet, or miss black ice on a county road. Closeness lowers a distant sensor's weight but can't fix that.
+- **Crashes can't be told apart one by one.** MDOT's feed says "Crash", not why. The app counts crashes only on wintry roads, which keeps dry-weather traffic out, but a crash on a wintry day may still have nothing to do with the weather. Crashes are listed only in Michigan, and only on the roads MDOT reports (mostly freeways and state routes); city and county roads are missing.
+- **The road copy can stop.** GitHub pauses scheduled jobs after 60 days with no commits to the repository, and runs can start late. A copy older than 45 minutes is ignored and the Data card shows the road source as failed; re-enable the job from the repository's Actions tab.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.

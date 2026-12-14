@@ -182,6 +182,7 @@ function render(r, { live, error } = {}) {
   renderImpact(r);
   renderAnomaly(r);
   renderAlerts(r);
+  renderRoads(r);
   renderOutlook(r);
   renderHistory(r);
   renderData(r);
@@ -266,11 +267,12 @@ function appendBreakdown(container, { factors, raw, score = null, floor, heading
   container.dataset.mathScope = scope;
   const singles = factors.filter((f) => !f.combo && !f.extra);
   const reported = factors.find((f) => f.key === 'stormReports');
+  const roadsF = factors.find((f) => f.key === 'roads');
   const bonuses = factors.filter((f) => f.combo && !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
   const scored = singles.filter((f) => !f.missing && f.points > 0).sort((a, b) => b.points - a.points);
   const zero = singles.filter((f) => !f.missing && f.points === 0);
   const missing = singles.filter((f) => f.missing);
-  const adding = [...scored, ...(reported?.points > 0 ? [reported] : []), ...bonuses];
+  const adding = [...scored, ...(reported?.points > 0 ? [reported] : []), ...(roadsF?.points > 0 ? [roadsF] : []), ...bonuses];
   const maxPts = Math.max(1, ...adding.map((f) => f.points));
   const lifted = floor ? floor.lifted ?? floor.floor : 0; // days saved before version 20 kept only the minimum
   const total = score ?? Math.max(raw, lifted);
@@ -278,6 +280,7 @@ function appendBreakdown(container, { factors, raw, score = null, floor, heading
   const bi = BANDS.findIndex((b) => b.key === band.key);
   const extras = [
     reported?.points > 0 ? 'storm reports nearby' : null,
+    roadsF?.points > 0 ? 'slick roads nearby' : null,
     bonuses.length ? `${bonuses.length} worse-together bonus${bonuses.length > 1 ? 'es' : ''}` : null,
   ].filter(Boolean);
 
@@ -313,6 +316,11 @@ function appendBreakdown(container, { factors, raw, score = null, floor, heading
     container.append(h('h3', { class: 'combo-head' }, 'What actually happened nearby'));
     if (reported.points > 0) container.append(h('ul', { class: 'rows' }, impactRow(reported, maxPts, scope)));
     else container.append(h('div', { class: 'zero-list' }, 'No storm reports within 15 miles (tornadoes, hail, wind, flooding). Rain and snow totals do not add points: the accumulation factors measure them.'));
+  }
+  // Slick roads nearby (score now only), when road data was looked up.
+  if (roadsF) {
+    if (!reported) container.append(h('h3', { class: 'combo-head' }, 'What actually happened nearby'));
+    container.append(h('ul', { class: 'rows' }, impactRow(roadsF, maxPts, scope)));
   }
   // Combination bonuses: extra points when two hazards happen together.
   container.append(h('h3', { class: 'combo-head' }, 'Worse together'));
@@ -528,6 +536,49 @@ function renderAlerts(r) {
   }
 }
 
+/** Roads nearby: road sensors, crashes (weather or traffic) and plows, for the score now. */
+function renderRoads(r) {
+  const box = $('roads');
+  box.textContent = '';
+  const rd = r.roads;
+  if (!rd) { box.hidden = true; return; }
+  box.hidden = false;
+  const tz = r.location.timeZone;
+  const band = { slick: 'severe', 'wintry-crashes': 'rough', treated: 'noticeable', wet: 'calm', traffic: 'calm', clear: 'calm', unknown: 'calm' }[rd.verdict.key] || 'calm';
+  const pts = r.impact.factors.find((f) => f.key === 'roads')?.points ?? 0;
+  box.append(h('h2', {}, 'Roads nearby'),
+    h('div', { class: `road-verdict band-${band}` }, rd.verdict.text),
+    h('p', { class: 'muted' }, pts > 0 ? `Adds ${fixed(pts, 1)} points to the score now (Slick roads nearby).` : 'Adds nothing to the score right now.'));
+  const mi = (x) => `${Math.round(x.distanceMi)} mi ${x.dir || ''}`.trim();
+  if (rd.stations) {
+    box.append(h('div', { class: 'road-sub' }, 'Road sensors (pavement)'));
+    box.append(h('ul', { class: 'road-list' }, rd.stations.length
+      ? rd.stations.map((s) => h('li', {},
+        h('strong', {}, s.surface),
+        s.pavementF != null ? h('span', {}, `pavement ${Math.round(s.pavementF)} °F`) : null,
+        h('span', { class: 'road-where' }, `${s.name} · ${mi(s)} · ${agoText(s.t)}`)))
+      : h('li', { class: 'road-where' }, 'No road sensor within 60 mi reported in the last 3 hours.')));
+  }
+  if (rd.incidents) {
+    const crashTag = rd.verdict.key === 'traffic' ? 'traffic' : 'weather?';
+    box.append(h('div', { class: 'road-sub' }, 'MDOT incidents within 25 mi'));
+    box.append(h('ul', { class: 'road-list' }, rd.incidents.length
+      ? rd.incidents.map((x) => h('li', {},
+        h('strong', {}, x.type || 'Incident'),
+        x.crash ? h('span', { class: 'road-tag' }, crashTag) : null,
+        h('span', {}, x.location || x.title || ''),
+        h('span', { class: 'road-where' }, `${mi(x)}${x.reportedAt ? ` · reported ${timeFmt(x.reportedAt, tz)}` : ''}${x.lanes ? ` · ${x.lanes} blocked` : ''}`)))
+      : h('li', { class: 'road-where' }, 'None.')));
+  }
+  if (rd.plows) {
+    box.append(h('div', { class: 'road-sub' }, 'MDOT plows within 25 mi'));
+    box.append(h('p', { class: 'muted' }, rd.plows.count
+      ? `${rd.plows.count} out (${rd.plows.plowing} plowing, the rest salting).${rd.plows.nearest[0] ? ` Nearest: ${rd.plows.nearest[0].status || 'out'}, ${mi(rd.plows.nearest[0])}.` : ''} Shown as evidence only; plows add no points.`
+      : 'None out nearby.'));
+  }
+  if (rd.midriveAt) box.append(h('p', { class: 'note' }, `MDOT Mi Drive copy from ${timeFmt(rd.midriveAt, tz)} (refreshed about every 10 minutes).`));
+}
+
 let lastChartItems = null;
 let chartApi = null;
 function drawChart(items) {
@@ -725,7 +776,7 @@ let fsView = null;      // { start, end }: the slice of fsData.items on screen (
 let fsViewStart = 0;    // start of the slice currently drawn (to map the selection)
 
 /** Factor key → its label (single factors and combination bonuses). */
-const FACTOR_LABELS = { ...Object.fromEntries([...IMPACT_FACTORS, ...COMBINATIONS].map((f) => [f.key, f.label])), stormReports: 'Reported storms nearby' };
+const FACTOR_LABELS = { ...Object.fromEntries([...IMPACT_FACTORS, ...COMBINATIONS].map((f) => [f.key, f.label])), stormReports: 'Reported storms nearby', roads: 'Slick roads nearby' };
 
 function fsChips(list) {
   const zoom = $('fs-zoom');
