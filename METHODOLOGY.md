@@ -161,7 +161,7 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 
   Each report in the hour still counts at its own typical rate (§5), and the more severe of the two readings is used. This only applies to station gauge totals; forecasts and weather models keep their own snow amounts, and rain and freezing rain are never capped.
 
-  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 100 (Violent). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
+  Why: on March 11, 2026, Caro's gauge caught 1.32 in in one hour during a thundery mix near 37 °F, reported as "unknown precipitation", after heavy snow earlier in the hour. Scored as snow (× 6), that was 13 in of snow in an hour and an Impact Score of 533 (Apocalyptic). Scored as the rain it most likely was, the hour is 106.8 (Violent), 5.3 of it for wind-driven rain (§2.6.1). The hour before, 0.46 in fell during *light* snow: 0.10 as snow × 6 + 0.36 as rain = 0.96 in/hr rain-equivalent, instead of 2.76.
 - **Unknown type**: if nothing says what is falling, the app guesses snow at 34 °F or colder and rain above.
 - **Small hail (GS in station reports)** means small hail *or* snow pellets, so it has no type of its own: the temperature decides (snow pellets at 34 °F or colder, small hail above), and any rain or snow reported at the same time sets the type first. On May 22, 2011, Joplin's airport reported "+TSRAGS" (heavy thunderstorm rain with small hail) at 63 °F as the EF5 tornado passed. Read as snow, that hour scored 519 (Apocalyptic) with a blowing-snow bonus in late May; read as rain, it scores 320 (Catastrophic), 206 of it from the tornado and storm reports.
 - **Hail**: the water in a hailstorm is scored here as rain. The stones themselves are scored by the separate Hail factor (§2.4.1).
@@ -197,7 +197,7 @@ s_hail = max( 0, (size² − 0.5²) ÷ (1² − 0.5²) )
 - **The 7-day chart** uses the alerts in effect during each hour. Hail is too local to forecast for a single point, so the forecast grid's "chance of hail" wording is not used.
 - **Looking back, a warning's hail only counts if hail fell (since v33).** A warning's "up to" size describes the storm anywhere in its polygon, and much of that area sees no hail at all. Live, the app can't know yet, so the warning's size counts while it is in effect. For past hours (history and looked-up days), the warning's size counts only if hail was **confirmed in that hour**: by the station, or by an NWS hail report within 5 miles, the reach hail reports have in §2.7. If a confirmed report is bigger than the warning's size, the report's size counts, because the storm beat the forecast. If neither confirms it, the Hail factor is 0 and the breakdown says why. The warning still sets its minimum (§2.5) either way. Past days whose storm reports couldn't be loaded keep the warning's size.
 - A thunderstorm with 2 in hail scores **126.7 (Violent)** with no alert (example G below). A heavy 1 in/hr snowstorm with gusty wind scores **92.5 (Severe)**: 9 in in 12 hours is Winter Storm Warning level (example F).
-- **Two real days:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 4.6 miles east at 6:13 PM. On June 10 a Tornado Warning expected hail up to 1.25 in, but no hail was reported anywhere nearby. Both days once read 75. Counting each warning's hail, they read 115 and 113, almost the same. Counting only hail that fell, May 17 reads **118.3** (2 in hail: 50 points) and June 10 **108.5** (no hail points). Their weather alone is 73.3 against 34.1; under a Tornado Warning only a quarter of it adds to the minimum of 100.
+- **Two real days:** at the fallback point (Akron, MI) on May 17, 2026, a Tornado Warning from 6:07 PM expected hail up to 1.75 in, and 2 in hail was reported 4.6 miles east at 6:13 PM. On June 10 a Tornado Warning expected hail up to 1.25 in, but no hail was reported anywhere nearby. Both days once read 75. Counting each warning's hail, they read 115 and 113, almost the same. Counting only hail that fell, May 17 reads **118.5** (2 in hail: 50 points) and June 10 **108.8** (no hail points). Their weather alone is 74.1 against 35.2; under a Tornado Warning only a quarter of it adds to the minimum of 100.
 
 ### 2.5 NWS alerts set a minimum, never a cap
 
@@ -311,7 +311,7 @@ How the bonuses behave:
 - **Faster than a straight line when both worsen together.** With both at 1 (severe), a bonus is worth c points. With both at 2, it is worth 4c. That compounding is the "worse together" effect. Wind-driven rain compounds only in the wind, because its cold-rain share stops at 1.
 - **No cap**, same as everything else.
 - **Mixed precipitation:** a rain/snow mix counts its snow toward blowing snow and its rain toward flash flooding.
-- **Blowing snow uses the larger of its two snow measures, not their sum.** Adding the falling rate and the 12-hour total counted the same snow twice; the 1978 blizzard got 72 points from this bonus alone, now 38.
+- **Blowing snow uses the larger of its two snow measures, not their sum.** Adding the falling rate and the 12-hour total counted the same snow twice; the 1978 blizzard got 72 points from this bonus alone, now 45.
 - **The 14 single factors still add up to 100 at their benchmarks.** The bonuses are extra points on top.
 
 Some combinations were already built in before the bonuses: wind chill (wind × cold), heat index (heat × humidity), and the freezing-rain multiplier (precipitation × temperature).
@@ -366,7 +366,7 @@ closeness = 1 − distance ÷ reach        (1 at your location; reach 5 mi for t
 - **On top of the 100:** these points are added on top of the 14 factors and the combination bonuses, and before the alert minimums.
 - **Examples:**
   - An EF-1 touching down 1 mile away adds 20 × 0.8 × 5 = **80**; 3 miles away, 20 × 0.4 × 5 = **40**.
-  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **181 (Destructive)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
+  - On **May 16, 2025**, an NWS-confirmed EF-0 touched down 1.5 miles west of St. Charles, MI, with wind damage 0.2 miles away. St. Charles peaked at **182.5 (Destructive)**: 76 points from the reports, plus measured torrential rain (0.85 in/hr), thunder, a 49 mph gust and 0.75 mi visibility.
 - **Limits:** reports cover only what someone saw and filed. Rural damage may go unreported, and EF ratings come from later surveys, so a fresh report may be unrated (counted as EF0).
 
 #### 2.7.1 What you saw at your place (since v34)
@@ -387,14 +387,14 @@ The station can be 10 miles away and storm reports only cover what someone filed
 - **The rest of the formula is unchanged.** Alerts still set their minimums (§2.5), weather at alert criteria still counts as that alert (§2.5.1), and bonuses still apply (§2.6). A rain-gauge reading counts as rain, with no snow multiplier.
 - **Rescoring.** Saving rescores the day at once. Days up to 92 back are rebuilt with the history, as a refresh does; older days come from the archive, like a looked-up date. Offline, the entry is saved and the day is rescored on the next successful refresh (recent days) or when you save again.
 - **Stays on the phone.** Entries are kept in the browser's storage for that location, the same place history is kept. Nothing is sent anywhere, and *Remove* puts the day back to what the sources say.
-- **Example: May 17, 2026 at the default location**, 6 PM hour. The 2 in hail report 4.6 miles away already set the Hail factor to 2 in, so the day is **118.3 (Violent)** either way:
+- **Example: May 17, 2026 at the default location**, 6 PM hour. The 2 in hail report 4.6 miles away already set the Hail factor to 2 in, so the day is **118.5 (Violent)** either way:
 
   | Entered at 6 PM | Hail factor | Day peak |
   |---|---|---|
-  | nothing | 2 in, from the report: 50 | 118.3 |
-  | 2 in | 2 in, from you: 50 | 118.3 |
-  | 2.75 in (golf ball) | 97.5 | 130.2 |
-  | 0 in | 0 | 105.8 |
+  | nothing | 2 in, from the report: 50 | 118.5 |
+  | 2 in | 2 in, from you: 50 | 118.5 |
+  | 2.75 in (golf ball) | 97.5 | 130.4 |
+  | 0 in | 0 | 106.0 |
   | 2 in and a 70 mph gust | 50 (gust 11.9) | 121.1 |
 
   The Tornado Warning sets this day's score (final = 100 + raw ÷ 4, §2.5), so 47.5 more hail points add a quarter of that, 11.9.
@@ -785,7 +785,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   3. **The weather model's record of the past** for anything the station doesn't report (Open-Meteo's past days), plus past UV, and air quality where no monitor reported.
 - **Measurements win over models** because models smooth small storms away. On June 10, 2026 the model showed a calm, clear evening, while the Caro station measured heavy rain, a 32 mph gust and 2.5 mi visibility.
 - **NWS storm reports count too** (§2.7): tornadoes, hail, wind damage and measured gusts, and flooding within 15 miles (rain, snow and ice totals are listed but don't add points). A day when a tornado touched down nearby scores far higher than one with just a warning.
-- **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. Since October 2007, tornado, severe thunderstorm, flash flood and other storm-based warnings cover a drawn polygon rather than whole counties, and only count when that polygon covered the location; IEM's by-point list matches them by county, which at Sebewaing, MI counted 8 of 9 Tornado Warnings since 2008 that never covered the town. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in. No hail was reported, so the hail counts as 0 (§2.4.1) and its peak is 100 + 34.1 ÷ 4 = **108.5 (Violent)**: measured heavy rain, gusts and low visibility under the warning's minimum.
+- **Past NWS alerts set the same minimums as live ones**, from IEM's archive of NWS watches, warnings and advisories, which starts in the mid-2000s. Their hail sizes and tornado tags come from IEM's archive of storm-based warnings. Since October 2007, tornado, severe thunderstorm, flash flood and other storm-based warnings cover a drawn polygon rather than whole counties, and only count when that polygon covered the location; IEM's by-point list matches them by county, which at Sebewaing, MI counted 8 of 9 Tornado Warnings since 2008 that never covered the town. The day panel lists the alerts that covered the day. For example, June 10, 2026 at the default location had a Tornado Warning from 8:36 to 9:15 PM expecting hail up to 1.25 in. No hail was reported, so the hail counts as 0 (§2.4.1) and its peak is 100 + 35.2 ÷ 4 = **108.8 (Violent)**: measured heavy rain, gusts and low visibility under the warning's minimum.
 - **Limits:** some small automated stations (AWOS, like Caro) can't detect thunder, and a station can miss a storm a few miles away. That's another reason the alert minimums matter.
 - **Filling in:** the first time, or after a gap when the app wasn't opened, a refresh fetches the last 92 days, the most the free service offers. Otherwise it fetches 3, which also keeps refreshes light. A gap longer than 92 days can't be filled.
 - **Kept indefinitely on the phone:**
@@ -795,7 +795,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
   - **Today and the next 7 days** open that day's forecast panel.
   - **Days saved on the phone** show their saved record.
   - **Any other past date** is rebuilt hour by hour the same way history is: the nearest station's measurements where it has them, plus past NWS alerts as minimums. The rest comes from the **ERA5 weather archive** (Open-Meteo's historical weather, a model of the past, about 5 days behind today). The archive has no visibility, and air quality and UV exist only from about 2022; anything missing counts as 0 and is marked.
-  - Examples at the default location: **June 10, 2026** (tornado warning) scores **108.5 (Violent)**. The Great Blizzard of **January 26, 1978** scores **123.5 (Violent)** from the archive alone, because the station's records don't go back that far.
+  - Examples at the default location: **June 10, 2026** (tornado warning) scores **108.8 (Violent)**. The Great Blizzard of **January 26, 1978** scores **131.4 (Violent)** from the archive alone, because the station's records don't go back that far.
   - Looked-up days are cached on the phone, but they aren't added to the daily history.
 - **Protecting the data:** the app asks the browser to treat its data as persistent, so it isn't cleared when the phone runs low on space. **Export all days (CSV)** saves a spreadsheet copy you can keep anywhere. Deleting the app or clearing its data erases the saved history, so export first if you want a backup.
 
@@ -824,7 +824,7 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Anomaly is for this hour only.** The 7-day chart shows the Impact Score.
 - **The ± ranges only reflect what the ensembles vary.** Temperature, wind, gusts, precipitation, snow, cloud and pressure vary between the 161 runs; uncertainty in thunder, visibility, ice and air quality is not counted. Ensembles can also be over- or under-confident. Using five models reduces, but doesn't remove, that risk.
 - **History is model-based.** It is the weather model's record of the past, not station measurements, so a brief local downpour or fog bank may be missed or smoothed out.
-- **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 38 points. If that feels too strong, lower its c in `COMBINATIONS`.
+- **Combination weights are judgment calls too.** Because a bonus multiplies two scales, it grows fast when both hazards are far past severe; the 1978 blizzard gains 45 points. If that feels too strong, lower its c in `COMBINATIONS`.
 - **Speed² is the wind's force, not all of its damage.** Past what buildings are designed for, damage climbs faster still, so the very strongest winds may still score low next to their destruction. Speed² was chosen because it is the physical push and matches how hail is scored. Below the warning level wind counts by its plain speed, so the scale steepens at 58 mph gusts and 40 mph sustained.
 - **Wind-driven rain is a judgment call.** No NWS criterion covers it; its numbers (§2.6.1) were set against one raw evening, and the rain rate it sees is often a station's coarse "light rain" (0.03 in/hr) or a model's hourly average. A brief shower at the station can earn the bonus for the whole hour.
 - **Live, hail size is the warning's worst case.** A Severe Thunderstorm or Tornado Warning states the largest hail expected anywhere in its area, so while it is in effect the Hail factor scores that size for everyone inside it. Station reports are exact but rare: most hail falls between stations.
