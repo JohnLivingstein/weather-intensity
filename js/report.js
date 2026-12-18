@@ -5,7 +5,7 @@
 
 import {
   computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL,
-  FROZEN_CAP_IN_HR, precipParts, STORM_REPORTS, fmt,
+  FROZEN_CAP_IN_HR, precipParts, STORM_REPORTS, fmt, blizzardHour, BLIZZARD_HOURS,
 } from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import { aqiSource, AQ_NOW_MAX_AGE_H } from './airnow.js';
@@ -118,8 +118,10 @@ export function forecastConditions(snap, t, span = HOUR) {
   ));
   // Model visibility is only trusted for the first 2 days: further out it shows
   // near-zero visibility in light snow and invents fog (see METHODOLOGY.md §5).
+  // It is read at the end of the hour, where the model stamps that hour's precipitation and
+  // weather type, so a snow burst's snow and its whiteout land in the same hour.
   const modelVisOk = t - (snap.fetchedAt ?? t) <= MODEL_VISIBILITY_HOURS * HOUR;
-  let visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omValueAt(om, 'visibility', t) : null, OM]));
+  let visibilityMi = set('visibilityMi', first([gridValueAt(grid, 'visibility', t), GRID], [modelVisOk ? omHourEndingValue(om, 'visibility', t) : null, OM]));
   const skyPct = set('skyPct', first([gridValueAt(grid, 'skyCover', t), GRID], [omValueAt(om, 'cloud_cover', t), OM]));
 
   const gw = gridWeatherAt(grid, t);
@@ -130,7 +132,9 @@ export function forecastConditions(snap, t, span = HOUR) {
   let precipTypes = gw.types;
   src.precipTypes = gw.types.length ? GRID : null;
   if (!precipTypes.length) {
-    const type = precipTypeFromWmo(omValueAt(om, 'weather_code', t));
+    // The model's weather code describes the hour ending at its stamp, like its precipitation,
+    // so the type is read from the same hour as the amount (they were an hour apart before v40).
+    const type = precipTypeFromWmo(omHourEndingValue(om, 'weather_code', t));
     precipTypes = type ? [type] : [];
     src.precipTypes = type ? OM : null;
   }
@@ -142,7 +146,7 @@ export function forecastConditions(snap, t, span = HOUR) {
     src.thunderPct = `${GRID} (forecast wording)`;
   }
   if (thunderPct == null && om) {
-    const code = omValueAt(om, 'weather_code', t);
+    const code = omHourEndingValue(om, 'weather_code', t);
     if (code != null) { thunderPct = code >= 95 ? 100 : 0; src.thunderPct = `${OM} (storm yes/no)`; }
   }
 
@@ -567,6 +571,32 @@ function reportsForNow(reports, now) {
   return reports.filter((r) => r.t <= now && r.t >= now - (r.total ? 6 * HOUR : 1.5 * HOUR));
 }
 
+/** Conditions for a whole hour as history sees them: the forecast/model, with the station's measurements on top. */
+function hourConditions(snap, t) {
+  const fc = forecastConditions(snap, t);
+  const ob = snap.pastObs?.get(t);
+  if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), 'Station (measured)');
+  return fc.conditions;
+}
+
+/**
+ * How many hours in a row (this one included) have blizzard conditions: 0 if this hour
+ * doesn't, otherwise 1 plus the neighbouring hours that do, looking up to 2 hours each
+ * way. A Blizzard Warning needs 3 (scoring.js BLIZZARD_HOURS).
+ */
+export function blizzardRun(snap, t, c) {
+  if (!blizzardHour(c)) return 0;
+  const h = Math.floor(t / HOUR) * HOUR;
+  let run = 1;
+  for (const step of [-HOUR, HOUR]) {
+    for (let k = 1; k < BLIZZARD_HOURS; k++) {
+      if (!blizzardHour(hourConditions(snap, h + k * step))) break;
+      run++;
+    }
+  }
+  return run;
+}
+
 /** Keep only what the screen shows from a factor row (stored reports stay small). */
 function slimFactor(f, src, reason) {
   return {
@@ -671,6 +701,7 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     const mine = snap.mine?.[day];
     const mineHour = mine != null && localParts(t, tz).h === mine.hour;
     if (mineHour) applyMine(fc, mine);
+    fc.conditions.blizzardRunHours = blizzardRun(snap, t, fc.conditions);
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     if (r.missing.includes('thermal')) continue; // no data for this hour
     if (!days.has(day)) days.set(day, { day, n: 0, sum: 0, counts: {}, peak: null, low: null, hourly: [], first: t, measured: 0 });
@@ -821,6 +852,7 @@ function buildHistory(snap, now, tz) {
  */
 export function buildReport(snap, now = Date.now()) {
   const cur = currentConditions(snap, now);
+  cur.conditions.blizzardRunHours = blizzardRun(snap, now, cur.conditions);
   const impact = computeImpact(cur.conditions, { at: now });
   for (const f of impact.factors) {
     f.source = sourceFor(f, cur.src);
@@ -854,6 +886,7 @@ export function buildReport(snap, now = Date.now()) {
     const t = h0 + i * HOUR;
     const fc = forecastConditions(snap, t);
     persistMeasuredAqi(fc.conditions, fc.src, aqNow, (t - now) / HOUR);
+    fc.conditions.blizzardRunHours = blizzardRun(snap, t, fc.conditions);
     const r = computeImpact(fc.conditions, { at: t, span: HOUR });
     const ms = memberScores(snap, fc.conditions, t);
     membersByHour.push(ms);

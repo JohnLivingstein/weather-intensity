@@ -400,3 +400,40 @@ test('what you entered for your place replaces every other source for its hour',
   assert.deepEqual(cleanMine({ hour: 3, hailIn: 9, gustMph: 300, iceIn: 0.5 }), { hour: 3, iceIn: 0.5 }, 'out-of-range numbers are dropped');
   assert.equal(describeMine({ hour: 18, hailIn: 2, gustMph: 60, snowIn: 0 }), '2 in hail · 60 mph gust · no new snow');
 });
+
+test('Blizzard Warning level needs snow falling for 3 hours in a row; a one-hour squall is advisory level', async () => {
+  const { forecastConditions, blizzardRun } = await import('../js/report.js');
+  const { computeImpact, weatherFloor } = await import('../js/scoring.js');
+  const base = { tempF: 28, feelsLikeF: 16, gustMph: 37, windMph: 20, visibilityMi: 0.12, precipTypes: ['snow'] };
+  // on its own (duration unknown): blizzard conditions count as a blizzard
+  assert.equal(weatherFloor({ ...base, precipRateIn: 0.07 }).event, 'Blizzard Warning–level snow and wind');
+  assert.equal(weatherFloor({ ...base, precipRateIn: 0.07, blizzardRunHours: 3 }).floor, 75);
+  // one or two hours: a snow squall, advisory level
+  const squall = weatherFloor({ ...base, precipRateIn: 0.07, blizzardRunHours: 1 });
+  assert.equal(squall.event, 'Snow squall–level whiteout (under 3 hours)');
+  assert.equal(squall.floor, 40);
+  assert.equal(weatherFloor({ ...base, precipRateIn: 0.07, blizzardRunHours: 2 }).floor, 40);
+  // a "snow" weather type with nothing falling isn't snow: only the low visibility counts
+  assert.equal(weatherFloor({ ...base, precipRateIn: 0 }).event, 'Dense Fog Advisory–level visibility');
+
+  // hour by hour: a 1-hour burst and a 4-hour blizzard in the same forecast
+  const now = Date.parse('2026-12-18T04:00:00Z');
+  const h = (k) => now + k * H28;
+  const snowing = (x) => x === h(5) || (x >= h(10) && x <= h(13));
+  const om = omSeries28(now, {
+    precipitation: (x) => (snowing(x) ? 0.12 : 0), snowfall: (x) => (snowing(x) ? 0.3 : 0), weather_code: (x) => (snowing(x) ? 75 : 3),
+    visibility: (x) => (snowing(x) ? 0.12 : 10), wind_gusts_10m: () => 40, wind_speed_10m: () => 25,
+  });
+  const snap = { om, aq: null, grid: null, alerts: [], fetchedAt: now };
+  const score = (t) => { const c = forecastConditions(snap, t).conditions; c.blizzardRunHours = blizzardRun(snap, t, c); return computeImpact(c); };
+  // the model stamps an hour's snow, weather type and visibility at the hour's end: stamp h(5) is the hour from h(4)
+  const c4 = forecastConditions(snap, h(4)).conditions;
+  assert.deepEqual([c4.precipRateIn, c4.precipTypes, c4.visibilityMi], [0.12, ['snow'], 0.12], 'snow, type and whiteout in the same hour');
+  assert.equal(blizzardRun(snap, h(3), forecastConditions(snap, h(3)).conditions), 0);
+  assert.equal(blizzardRun(snap, h(5), forecastConditions(snap, h(5)).conditions), 0);
+  assert.equal(score(h(4)).floor.alert.event, 'Snow squall–level whiteout (under 3 hours)');
+  for (const k of [9, 10, 11, 12]) assert.equal(score(h(k)).floor.alert.event, 'Blizzard Warning–level snow and wind', `hour ${k}`);
+  assert.equal(score(h(4)).floor.floor, 40);
+  assert.equal(score(h(10)).floor.floor, 75);
+  assert.ok(score(h(4)).score < score(h(10)).score);
+});

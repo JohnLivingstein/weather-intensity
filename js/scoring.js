@@ -627,8 +627,21 @@ export function alertActiveAt(alert, t, spanMs = 0) {
  * Great Lakes NWS offices, matching the severe references (§2.3).
  * Each: [test(conditions), event (reads as "raised by the <event>"), minimum].
  */
-const snowingNow = (c) => (c.precipTypes || []).includes('snow')
-  || (c.precipRateIn > 0 && !(c.precipTypes || []).length && c.tempF != null && c.tempF <= 34);
+const snowingNow = (c) => c.precipRateIn > 0 && ((c.precipTypes || []).includes('snow')
+  || (!(c.precipTypes || []).length && c.tempF != null && c.tempF <= 34));
+/** Hours in a row a Blizzard Warning needs (NWS: 3 hours or more). */
+export const BLIZZARD_HOURS = 3;
+/**
+ * One hour of blizzard conditions: snow actually falling (a rate above 0, not just a
+ * "snow" weather type), visibility ¼ mi or less and gusts of 35 mph or more.
+ */
+export const blizzardHour = (c) => snowingNow(c) && c.visibilityMi != null && c.visibilityMi <= 0.25 && (c.gustMph ?? 0) >= 35;
+/**
+ * Blizzard Warning level needs those conditions for 3 hours in a row. Hourly scoring sets
+ * c.blizzardRunHours (the length of the run this hour is in); where it isn't known
+ * (a single set of conditions on its own) the hour is taken as part of a blizzard.
+ */
+const blizzardSustained = (c) => blizzardHour(c) && (c.blizzardRunHours ?? BLIZZARD_HOURS) >= BLIZZARD_HOURS;
 export const WEATHER_CRITERIA = [
   [(c) => (c.gustMph ?? 0) >= 58 || (c.windMph ?? 0) >= 40, 'High Wind Warning–level wind', ALERT_FLOORS.warning],
   [(c) => c.feelsLikeF != null && c.feelsLikeF <= -25, 'Extreme Cold Warning–level wind chill', ALERT_FLOORS.warning],
@@ -638,7 +651,7 @@ export const WEATHER_CRITERIA = [
   [(c) => (c.hailIn ?? 0) >= 2.75 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 80), 'Severe Thunderstorm Warning–level storm (destructive)', DAMAGE_FLOORS.destructive],
   [(c) => (c.hailIn ?? 0) >= 1.75 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 70), 'Severe Thunderstorm Warning–level storm (considerable damage)', DAMAGE_FLOORS.considerable],
   [(c) => (c.hailIn ?? 0) >= 1 || ((c.thunderPct ?? 0) >= 75 && (c.gustMph ?? 0) >= 58), 'Severe Thunderstorm Warning–level storm', ALERT_FLOORS.warning],
-  [(c) => snowingNow(c) && c.visibilityMi != null && c.visibilityMi <= 0.25 && (c.gustMph ?? 0) >= 35, 'Blizzard Warning–level snow and wind', ALERT_FLOORS.warning],
+  [blizzardSustained, 'Blizzard Warning–level snow and wind', ALERT_FLOORS.warning],
   // Air quality by the EPA's categories (wildfire smoke): Unhealthy 151+, Very Unhealthy 201+, Hazardous 301+.
   [(c) => (c.aqi ?? 0) >= 301, 'EPA Hazardous–level air quality', ALERT_FLOORS.extreme],
   [(c) => (c.aqi ?? 0) >= 201, 'EPA Very Unhealthy–level air quality', ALERT_FLOORS.warning],
@@ -646,6 +659,8 @@ export const WEATHER_CRITERIA = [
   [(c) => (c.aqi ?? 0) >= 151, 'EPA Unhealthy–level air quality', ALERT_FLOORS.advisory],
   [(c) => c.feelsLikeF != null && c.feelsLikeF <= -15, 'Cold Weather Advisory–level wind chill', ALERT_FLOORS.advisory],
   [(c) => c.feelsLikeF != null && c.feelsLikeF >= 100, 'Heat Advisory–level heat', ALERT_FLOORS.advisory],
+  // A whiteout shorter than a blizzard's 3 hours (a snow squall) counts at advisory level.
+  [blizzardHour, 'Snow squall–level whiteout (under 3 hours)', ALERT_FLOORS.advisory],
   [(c) => c.visibilityMi != null && c.visibilityMi <= 0.25, 'Dense Fog Advisory–level visibility', ALERT_FLOORS.advisory],
   [(c) => (c.snow12hIn ?? 0) >= 3 || (c.precipRateIn > 0 && (c.precipTypes || []).some((t) => t === 'freezingRain' || t === 'sleet')),
     'Winter Weather Advisory–level snow or ice', ALERT_FLOORS.advisory],

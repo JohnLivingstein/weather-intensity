@@ -271,7 +271,8 @@ So weather that meets an NWS alert criterion counts as that alert, issued or not
 | Hail 2¾ in, or thunder with 80 mph gusts | Severe Thunderstorm Warning, destructive | 100 |
 | Hail 1¾ in, or thunder with 70 mph gusts | Severe Thunderstorm Warning, considerable damage | 85 |
 | Hail 1 in, or thunder with 58 mph gusts | Severe Thunderstorm Warning | 75 |
-| Snow falling, visibility ¼ mi, gusts 35 mph | Blizzard Warning | 75 |
+| Snow falling, visibility ¼ mi, gusts 35 mph, **for 3 hours in a row** | Blizzard Warning | 75 |
+| The same for only 1 or 2 hours (a snow squall) | an advisory | 40 |
 | Gusts 46 mph or wind 31 mph | Wind Advisory | 40 |
 | Wind chill −15 °F or colder | Cold Weather Advisory | 40 |
 | Heat index 100 °F or hotter | Heat Advisory | 40 |
@@ -291,6 +292,10 @@ The criteria are those of the Great Lakes NWS offices, the same ones the severe 
 | AQI 160 (smoke), otherwise a pleasant day | 4.9 | **41.2** |
 | AQI 210 (thick smoke) | 6.9 | **76.7** |
 | AQI 320 (hazardous smoke), 2 mi visibility | 17.0 | **94.2** |
+
+**A blizzard needs three hours (since v40).** The NWS issues a Blizzard Warning when falling or blowing snow keeps visibility at ¼ mile or less with gusts of 35 mph for 3 hours or more. Before v40 a single hour meeting those numbers counted as one, and "snow falling" only needed a snow weather type, even with nothing measurable falling. On December 19, 2026 that turned one forecast hour (a model's brief snow burst, visibility 0.12 mi, gusts 37 mph, no snowfall in the NWS forecast) into 82 (Severe) between hours scoring about 20. Now snow must actually be falling (a rate above 0), and the hour must sit in a run of at least 3 such hours, counted across the neighbouring hours of the forecast or the record. A shorter whiteout counts as a snow squall at advisory level (40); that hour now scores 47. A single set of conditions scored on its own, with no hours around it, is still taken as part of a blizzard.
+
+The model's snowfall, weather type and visibility are also read from the same hour now. Open-Meteo stamps an hour's precipitation and weather type at the hour's end; the app read the amount that way but took the type and visibility from the hour's start, so a one-hour snow burst showed its snow in one hour and its whiteout in the next.
 
 The score's breakdown names the criterion, e.g. "Winter Storm Warning–level snow: minimum 75". One limit: past the criterion, a more extreme version of the same lone hazard adds only a quarter of its extra weather points (−45 °F wind chill scores 82.0 against 80.3 at −25 °F).
 

@@ -1073,7 +1073,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 16; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²; 14: past hail counts only when confirmed; 15: wind by speed below the warning level, wind-driven rain; 16: light wind counts from 10 mph gusts, 5 mph wind
+const HISTORY_REV = 17; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²; 14: past hail counts only when confirmed; 15: wind by speed below the warning level, wind-driven rain; 16: light wind counts from 10 mph gusts, 5 mph wind; 17: blizzard level needs snow falling for 3 hours in a row
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1405,7 +1405,7 @@ async function rescoreDay(day, panel, status, busyEl) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v17:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²; v15: confirmed hail; v16: wind by speed below the warning level, wind-driven rain; v17: light-wind onsets
+const lookupKey = (lat, lon) => `wi-lookup-v18:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²; v15: confirmed hail; v16: wind by speed below the warning level, wind-driven rain; v17: light-wind onsets; v18: 3-hour blizzard rule
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
