@@ -351,10 +351,39 @@ test('combination bonuses: each pair is wired to the right hazards', () => {
   assert.ok(Math.abs(combo(storm, 'stormWind').points - 6) < 1e-9);
   const flood = computeImpact({ ...CALM, precipRateIn: 0.30, precipTypes: ['rain'], thunderPct: 75 });
   assert.ok(Math.abs(combo(flood, 'flashFlood').points - 4) < 1e-9);
-  // a rain/snow mix counts its snow for blowing snow and its rain (not ×6) for flooding
-  const mix = computeImpact({ ...CALM, gustMph: 58, precipRateIn: 0.30, precipTypes: ['rain', 'snow'], thunderPct: 75 });
-  assert.ok(Math.abs(combo(mix, 'blowingSnow').points - 10 * 6) < 1e-9);
-  assert.ok(Math.abs(combo(mix, 'flashFlood').points - 4) < 1e-9);
+  // a rain/snow mix is split by temperature (34.5 °F: half and half): its snow half counts for
+  // blowing snow, its rain half (not ×6) for flooding, and no water counts as both
+  const mix = computeImpact({ ...CALM, tempF: 34.5, gustMph: 58, precipRateIn: 0.30, precipTypes: ['rain', 'snow'], thunderPct: 75 });
+  assert.ok(Math.abs(combo(mix, 'blowingSnow').points - 10 * 3) < 1e-9);
+  assert.ok(Math.abs(combo(mix, 'flashFlood').points - 4 * 0.5) < 1e-9);
+});
+
+test('a rain/snow mix is split by temperature: all rain at 37 °F, all snow at 32 °F, never both', async () => {
+  const { mixSnowShare, precipParts } = await import('../js/scoring.js');
+  assert.equal(mixSnowShare(['rain', 'snow'], 40), 0);
+  assert.equal(mixSnowShare(['rain', 'snow'], 37), 0);
+  assert.equal(mixSnowShare(['rain', 'snow'], 34.5), 0.5);
+  assert.equal(mixSnowShare(['rain', 'snow'], 32), 1);
+  assert.equal(mixSnowShare(['rain', 'snow'], null), 0.5);
+  assert.equal(mixSnowShare(['snow'], 40), null);
+  assert.equal(mixSnowShare(['rain', 'snow', 'sleet'], 33), null, 'icy mixes keep their worst type');
+  const mix = (tempF) => ({ ...CALM, tempF, feelsLikeF: tempF - 9, gustMph: 35.7, windMph: 20, precipRateIn: 0.079, precipTypes: ['rain', 'snow'] });
+  // Dec 23, 2026 forecast: a 40 °F mix. Before v41: 0.079 × 6 as snow (28.4 points), blowing snow, and the full wind-driven rain bonus too.
+  const warm = computeImpact(mix(40));
+  const p = warm.factors.find((f) => f.key === 'precip');
+  assert.equal(p.precipType, 'rain');
+  assert.ok(Math.abs(p.value - 0.079) < 1e-9);
+  assert.equal(combo(warm, 'blowingSnow').points, 0);
+  assert.ok(combo(warm, 'windRain').points > 0);
+  // 34.5 °F: half as snow × 6, half as rain
+  const half = precipParts(mix(34.5));
+  assert.ok(Math.abs(half.value - (0.0395 * 6 + 0.0395)) < 1e-9);
+  assert.ok(Math.abs(half.typed + half.asRain - 0.079) < 1e-12, 'every drop counted once');
+  // 30 °F: all snow, and no rain left for the wind-driven rain bonus
+  const cold = computeImpact(mix(30));
+  assert.equal(cold.factors.find((f) => f.key === 'precip').precipType, 'snow');
+  assert.equal(combo(cold, 'windRain').points, 0);
+  assert.ok(warm.score < cold.score, 'the colder mix is the rougher one');
 });
 
 test('wind-driven rain: gusts × cold rain, where cold rain = how wet × how cold', () => {

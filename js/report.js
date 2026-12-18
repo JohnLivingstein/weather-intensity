@@ -5,7 +5,7 @@
 
 import {
   computeImpact, computeAnomaly, feelsLikeF, rhFromDewPoint, alertActiveAt, NO_CLIMATOLOGY, IMPACT_FACTORS, HAIL,
-  FROZEN_CAP_IN_HR, precipParts, STORM_REPORTS, fmt, blizzardHour, BLIZZARD_HOURS,
+  FROZEN_CAP_IN_HR, precipParts, STORM_REPORTS, fmt, blizzardHour, BLIZZARD_HOURS, mixSnowShare,
 } from './scoring.js';
 import { likelyRange, weightedPercentile, dewPointFromRh } from './uncertainty.js';
 import { aqiSource, AQ_NOW_MAX_AGE_H } from './airnow.js';
@@ -129,6 +129,16 @@ export function forecastConditions(snap, t, span = HOUR) {
     [gridRateAt(grid, 'quantitativePrecipitation', t), GRID],
     [omHourEndingValue(om, 'precipitation', t), OM],
   ));
+  // The model's low visibility can come from rain or snow the NWS forecast doesn't have:
+  // the app would then score a whiteout in an hour it scores as dry. Where the NWS says
+  // nothing falls and the model's own precipitation is behind its low visibility, that
+  // visibility isn't used (the hour's visibility is then "not forecast").
+  if (src.visibilityMi === OM && visibilityMi != null && visibilityMi < MODEL_VIS_CHECK_MI
+    && src.precipRateIn === GRID && precipRateIn === 0 && omHourEndingValue(om, 'precipitation', t) > 0) {
+    visibilityMi = null;
+    src.visibilityMi = null;
+    src.visibilityDropped = true;
+  }
   let precipTypes = gw.types;
   src.precipTypes = gw.types.length ? GRID : null;
   if (!precipTypes.length) {
@@ -198,6 +208,7 @@ export function forecastConditions(snap, t, span = HOUR) {
   };
 }
 
+const MODEL_VIS_CHECK_MI = 5; // the Visibility factor's onset: above it nothing is scored anyway
 const ESTIMATED_VIS = 'estimated from the precipitation rate (NWS intensity definitions)';
 
 /**
@@ -210,6 +221,12 @@ const ESTIMATED_VIS = 'estimated from the precipitation rate (NWS intensity defi
  */
 export function visibilityFromPrecip(rateIn, types, tempF) {
   if (!(rateIn > 0)) return null;
+  // A rain/snow mix: the lower of what its snow share and the whole amount as rain give.
+  const share = mixSnowShare(types, tempF);
+  if (share != null) {
+    const rain = visibilityFromPrecip(rateIn, ['rain'], tempF);
+    return share > 0 ? Math.min(rain, visibilityFromPrecip(rateIn * share, ['snow'], tempF)) : rain;
+  }
   const t = types || [];
   const frozen = t.includes('snow') || t.includes('sleet') || (!t.length && tempF != null && tempF <= 34);
   if (frozen) return rateIn >= 0.1 ? 0.25 : rateIn >= 0.05 ? 0.5 : rateIn >= 0.02 ? 1 : 2.5;
@@ -371,9 +388,10 @@ function sourceFor(f, src) {
 }
 
 /** Why a factor has no value in a forecast hour. */
-function forecastGapReason(snap, key) {
+function forecastGapReason(snap, key, src = null) {
   const failed = errorFor(snap, FACTOR_SOURCES[key]);
   if (!failed.startsWith('none of')) return failed;
+  if (key === 'visibility' && src?.visibilityDropped) return 'Not used for this hour: the model\'s low visibility comes from rain or snow that the NWS forecast, which the app scores, doesn\'t have.';
   if (key === 'visibility') return 'Not forecast this far ahead: the model\'s visibility is only used for the first 2 days. When rain or snow is falling it is estimated from the rate; dry hours (where fog could form) stay unforecast.';
   if (key === 'airQuality' || key === 'uv') return 'Not forecast this far ahead: the air-quality and UV forecast reaches about 4 days.';
   return 'Not forecast for this hour.';
@@ -935,7 +953,7 @@ export function buildReport(snap, now = Date.now()) {
     return {
       day, t, hour: localParts(t, tz).h, score: r.score, raw: r.raw, band: r.band.key,
       floor: r.floorApplied ? { floor: r.floor.floor, level: r.floor.level, event: r.floor.alert.event, lifted: r.floor.lifted } : null,
-      factors: r.factors.map((f) => slimFactor(f, fc.src, (key) => forecastGapReason(snap, key))),
+      factors: r.factors.map((f) => slimFactor(f, fc.src, (key) => forecastGapReason(snap, key, fc.src))),
       ...(range ? { range: { lo: range.lo, hi: range.hi, pm: range.plusMinus, members: range.n, models: range.models, byGrid } } : {}),
       ...(leftOut?.length ? { leftOut } : {}),
       ...(driver ? { driver } : {}),

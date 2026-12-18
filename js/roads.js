@@ -13,10 +13,10 @@
 // wet road is ordinary traffic and adds nothing; it's listed as traffic.
 
 export const ROADS = {
-  pointsPerUnit: 30,      // slick road (ice/snow) at your location = 30 points
+  pointsPerUnit: 15,      // slick road (ice/snow) at your location = 15 points (30 in v39–v40)
   stationReachMi: 40,     // road stations count with closeness 1 → 0 at 40 mi
   stationMaxAgeMs: 3 * 3600e3,
-  crashUnit: 0.1,         // a crash at your location counts a tenth of ice there (3 points)
+  crashUnit: 0.1,         // a crash at your location counts a tenth of ice there (1.5 points)
   crashReachMi: 25,
   plowReachMi: 25,
   dataMaxAgeMs: 45 * 60e3, // Mi Drive copy older than this isn't used
@@ -128,8 +128,8 @@ export function roadsWintry(roads, c = {}) {
 const fmt1 = (v, n = 1) => (Math.round(v * 10 ** n) / 10 ** n).toFixed(n).replace(/\.0+$/, '');
 
 /**
- * The "Slick roads nearby" row: 30 points × the worst station's slickness × closeness
- * (1 at you → 0 at 40 mi), plus, only when the roads are wintry, 3 points × closeness
+ * The "Slick roads nearby" row: 15 points × the worst station's slickness × closeness
+ * (1 at you → 0 at 40 mi), plus, only when the roads are wintry, 1.5 points × closeness
  * for each crash within 25 mi. Null when no road data was looked up.
  */
 export function roadsRow(roads, c = {}) {

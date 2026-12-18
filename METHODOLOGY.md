@@ -158,7 +158,8 @@ multiplier = 0.30 in/hr  ÷  (rate at which this type is as dangerous as 0.30 in
 | Sleet (ice pellets) | 0.025 in/hr | **12** | About ½ in of pellets in a few hours: roads become rutted ice |
 | Freezing rain / freezing drizzle | 0.012 in/hr | **25** | Any steady glaze makes untreated roads and walks treacherous; at this rate trees and wires start to ice up within hours |
 
-- **Mixed precipitation** is scored at the most dangerous type present.
+- **Mixed precipitation** is scored at the most dangerous type present, with one exception.
+- **A rain/snow mix is split by temperature (since v41).** At 37 °F or warmer it is all rain, at 32 °F or colder all snow, and in between a straight blend: snow share = (37 − T) ÷ 5, so 34.5 °F is half and half. The snow share counts × 6, the rest as rain, and each drop counts once. Before v41 the whole amount counted as snow, and the wind-driven rain bonus (§2.6.1) counted the whole amount again as rain. A forecast for December 23, 2026 (a 40 °F mix at 0.08 in/hr with 35 mph gusts) scored 82 (Severe) that way; as the cold, windy rain it is, it scores 42. Mixes with sleet or freezing rain keep the most-dangerous-type rule.
 - **A station's gauge total only counts as snow or sleet up to what the reported snow can hold.** A rain gauge measures water, not type, so its hourly total is scored as the precipitation the station reported *with* that total. Snow or sleet then counts only up to the most water that intensity can hold in an hour, and any more is scored as rain:
 
   | Reported intensity | Most water as snow or sleet | Why |
@@ -295,6 +296,8 @@ The criteria are those of the Great Lakes NWS offices, the same ones the severe 
 
 **A blizzard needs three hours (since v40).** The NWS issues a Blizzard Warning when falling or blowing snow keeps visibility at ¼ mile or less with gusts of 35 mph for 3 hours or more. Before v40 a single hour meeting those numbers counted as one, and "snow falling" only needed a snow weather type, even with nothing measurable falling. On December 19, 2026 that turned one forecast hour (a model's brief snow burst, visibility 0.12 mi, gusts 37 mph, no snowfall in the NWS forecast) into 82 (Severe) between hours scoring about 20. Now snow must actually be falling (a rate above 0), and the hour must sit in a run of at least 3 such hours, counted across the neighbouring hours of the forecast or the record. A shorter whiteout counts as a snow squall at advisory level (40); that hour now scores 47. A single set of conditions scored on its own, with no hours around it, is still taken as part of a blizzard.
 
+**The model's visibility must agree with the precipitation being scored (since v41).** The NWS grid here has no visibility, so it comes from the Open-Meteo model, while precipitation comes from the NWS first. When the NWS has nothing falling in an hour but the model does, the model's low visibility (under 5 mi) belongs to rain or snow the app isn't scoring, so it isn't used and the hour's visibility is "not forecast". Fog with nothing falling in either forecast is kept. With this the December 19 hour above scores 20, like the hours around it.
+
 The model's snowfall, weather type and visibility are also read from the same hour now. Open-Meteo stamps an hour's precipitation and weather type at the hour's end; the app read the amount that way but took the type and visibility from the hour's start, so a one-hour snow burst showed its snow in one hour and its whiteout in the next.
 
 The score's breakdown names the criterion, e.g. "Winter Storm Warning–level snow: minimum 75". One limit: past the criterion, a more extreme version of the same lone hazard adds only a quarter of its extra weather points (−45 °F wind chill scores 82.0 against 80.3 at −25 °F).
@@ -323,7 +326,7 @@ How the bonuses behave:
 - **Linear in each factor while the other holds steady.** Double the gust's excess (in speed², §2.3.1) at a fixed snowfall and the blowing-snow bonus doubles. The unit tests check this.
 - **Faster than a straight line when both worsen together.** With both at 1 (severe), a bonus is worth c points. With both at 2, it is worth 4c. That compounding is the "worse together" effect. Wind-driven rain compounds only in the wind, because its cold-rain share stops at 1.
 - **No cap**, same as everything else.
-- **Mixed precipitation:** a rain/snow mix counts its snow toward blowing snow and its rain toward flash flooding.
+- **Mixed precipitation:** a rain/snow mix counts its snow share (§2.4) toward blowing snow and its rain share toward flash flooding and wind-driven rain. No water counts as both.
 - **Blowing snow uses the larger of its two snow measures, not their sum.** Adding the falling rate and the 12-hour total counted the same snow twice; the 1978 blizzard got 72 points from this bonus alone, now 45.
 - **The 14 single factors still add up to 100 at their benchmarks.** The bonuses are extra points on top.
 
@@ -431,14 +434,14 @@ The weather factors say how rough it is to stand outside; they don't say whether
   ```
   slick units = slickness × (1 − miles ÷ 40)   worst station, 40 mi
   crash units = Σ 0.1 × (1 − miles ÷ 25)       crashes, 25 mi, wintry only
-  points      = 30 × (slick units + crash units)
+  points      = 15 × (slick units + crash units)
   ```
 
-  Ice on the road at your location adds 30 points; ice reported 20 mi away adds 15. A crash at your location adds 3, one 12.5 mi away 1.5.
+  Ice on the road at your location adds 15 points; ice reported 20 mi away adds 7.5. A crash at your location adds 1.5, one 12.5 mi away 0.75. (v39 and v40 used 30 points per unit; halved in v41 because one sensor on a bridge deck 21 miles away was supplying 14 of Akron's 38 points.)
 - **Weather or traffic?** Crashes come from MDOT's Mi Drive map (Michigan only). A crash counts only when the roads are **wintry**: a road sensor within 40 mi reads slick, or snow or ice is falling (or 0.1 in of snow or any ice fell in the last 12 hours) at 34 °F or below, or an MDOT plow within 25 mi is plowing (not just salting). Otherwise the crashes are listed as **traffic** and add nothing. Disabled vehicles, debris and flooding are listed but never scored (flooding is scored through storm reports, §2.7).
 - **Plows are evidence only.** Plows plowing make the roads count as wintry; they add no points themselves.
 - **Getting MDOT's data.** Mi Drive's feeds can't be read from a browser (MDOT sends no CORS header). A GitHub Actions job (`.github/workflows/roads.yml`, `scripts/fetch-roads.mjs`) copies the incidents and plow positions every 10 minutes to `roads.json` on the repository's `data` branch, which the app reads. A copy older than 45 minutes isn't used.
-- **Example (December 14, 2026, 3 PM).** Detroit: ice on I-75 at 12 Mile Rd (12 mi N, pavement 34 °F) gives 1 × (1 − 12.4 ÷ 40) = 0.69; two crashes within 25 mi on those wintry roads add 0.12; 30 × 0.81 = **24.3 points**. Akron at the same time: the nearest sensors (I-75 Zilwaukee Bridge 21 mi, I-675 24 mi) read moist at 35–37 °F and treated, so the roads add **0**, and the Roads panel says the roads are treated.
+- **Example (December 14, 2026, 3 PM).** Detroit: ice on I-75 at 12 Mile Rd (12 mi N, pavement 34 °F) gives 1 × (1 − 12.4 ÷ 40) = 0.69; two crashes within 25 mi on those wintry roads add 0.12; 15 × 0.81 = **12.1 points**. Akron at the same time: the nearest sensors (I-75 Zilwaukee Bridge 21 mi, I-675 24 mi) read moist at 35–37 °F and treated, so the roads add **0**, and the Roads panel says the roads are treated.
 - **Only right now.** Road sensors and incidents aren't archived in a form the app can use, so forecasts, history and looked-up days don't have this row.
 
 The **Roads nearby** card shows a one-line verdict (slick roads, wintry with crashes, crashes from ordinary traffic, treated, wet, or clear), the nearest road sensors with their surface, pavement temperature and age, MDOT incidents within 25 mi tagged as possibly weather-related, and how many plows are out.

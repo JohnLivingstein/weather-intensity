@@ -28,11 +28,11 @@ test('road surfaces: ice and snow are slick, slush and freezing wet half, treate
 
 const station = (o) => ({ id: 'X', name: 'I-75 Bridge', distanceMi: 20, dir: 'NW', t: 0, surface: 'Ice', slick: 1, pavementF: 28, airF: 27, ...o });
 
-test('slick roads: 30 × slickness × closeness of the worst station within 40 mi', () => {
+test('slick roads: 15 × slickness × closeness of the worst station within 40 mi', () => {
   const r = roadsRow({ stations: [station({}), station({ name: 'Far', distanceMi: 50 }), station({ name: 'Slushy', surface: 'Slush', slick: 0.5, distanceMi: 5 })], incidents: null });
   // Ice at 20 mi: 1 × (1 − 20/40) = 0.5; slush at 5 mi: 0.5 × 0.875 = 0.4375 → ice wins
   assert.ok(near(r.s - 0.5));
-  assert.ok(near(r.points - 15));
+  assert.ok(near(r.points - 7.5));
   assert.equal(r.roadDetail.worst.name, 'I-75 Bridge');
   assert.match(r.display, /^Ice 20 mi NW/);
 });
@@ -44,9 +44,9 @@ test('crashes add points only when the roads are wintry; otherwise they are traf
   assert.equal(r1.points, 0);
   assert.match(r1.display, /2 crashes within 25 mi, traffic only/);
   assert.equal(roadsVerdict(dry, { tempF: 40 }).key, 'traffic');
-  // Snow falling at 30 °F: wintry, so each crash adds 3 × closeness: 3 × 1 + 3 × 0.5 = 4.5
+  // Snow falling at 30 °F: wintry, so each crash adds 1.5 × closeness: 1.5 × 1 + 1.5 × 0.5 = 2.25
   const r2 = roadsRow(dry, { tempF: 30, precipTypes: ['snow'] });
-  assert.ok(near(r2.points - 4.5));
+  assert.ok(near(r2.points - 2.25));
   assert.equal(roadsVerdict(dry, { tempF: 30, precipTypes: ['snow'] }).key, 'wintry-crashes');
   // Plows plowing nearby also make it wintry
   assert.ok(roadsWintry({ plows: [{ plowing: true }] }, { tempF: 40 }).wintry);
@@ -57,13 +57,13 @@ test('the roads row joins the score now and explains itself', () => {
   const c = { tempF: 28, feelsLikeF: 20, roads: { stations: [station({ distanceMi: 10 })], incidents: [] } };
   const r = computeImpact(c);
   const row = r.factors.find((f) => f.key === 'roads');
-  assert.ok(near(row.points - 22.5)); // 30 × 1 × 0.75
-  assert.ok(r.raw >= 22.5);
+  assert.ok(near(row.points - 11.25)); // 15 × 1 × 0.75
+  assert.ok(r.raw >= 11.25);
   assert.ok(!r.missing.includes('roads'));
   const x = explainImpactFactor(row);
   assert.equal(x.status, 'scoring');
   assert.match(x.steps[0].text, /slickness 1 × closeness \(1 − 10 ÷ 40 = 0\.75\) = 0\.75/);
-  assert.match(x.steps.at(-1).text, /30 × 0\.75 = 22\.50/);
+  assert.match(x.steps.at(-1).text, /15 × 0\.75 = 11\.25/);
   // No road data: no row at all
   assert.equal(computeImpact({ tempF: 28 }).factors.find((f) => f.key === 'roads'), undefined);
 });
@@ -124,8 +124,8 @@ test('fetch-roads: Mi Drive popups parse into clean fields and Eastern times', (
 });
 
 test('road settings are the documented ones', () => {
-  assert.equal(ROADS.pointsPerUnit, 30);
+  assert.equal(ROADS.pointsPerUnit, 15);
   assert.equal(ROADS.stationReachMi, 40);
   assert.equal(ROADS.crashReachMi, 25);
-  assert.equal(ROADS.pointsPerUnit * ROADS.crashUnit, 3);
+  assert.equal(ROADS.pointsPerUnit * ROADS.crashUnit, 1.5);
 });

@@ -437,3 +437,26 @@ test('Blizzard Warning level needs snow falling for 3 hours in a row; a one-hour
   assert.equal(score(h(10)).floor.floor, 75);
   assert.ok(score(h(4)).score < score(h(10)).score);
 });
+
+test('the model\'s low visibility is dropped where the NWS forecast has nothing falling but the model does', async () => {
+  const { forecastConditions } = await import('../js/report.js');
+  const now = Date.parse('2026-12-18T04:00:00Z');
+  const h = (k) => now + k * H28;
+  // the model: a one-hour snow burst (stamped h(5), so the hour from h(4)) with a whiteout; fog at h(20) with no precipitation
+  const burst = (x) => x === h(5);
+  const om = omSeries28(now, {
+    precipitation: (x) => (burst(x) ? 0.07 : 0), snowfall: (x) => (burst(x) ? 0.5 : 0), weather_code: (x) => (burst(x) ? 75 : 3),
+    visibility: (x) => (burst(x) ? 0.12 : x === h(21) ? 0.2 : 10),
+  });
+  // the NWS grid: dry throughout, and it has no visibility layer
+  const grid = { updateTime: now, weather: [], layers: { quantitativePrecipitation: [{ start: now - 48 * H28, end: now + 48 * H28, value: 0 }] } };
+  const snap = { om, aq: null, grid, alerts: [], fetchedAt: now };
+  const fc = forecastConditions(snap, h(4));
+  assert.equal(fc.conditions.precipRateIn, 0);
+  assert.equal(fc.conditions.visibilityMi, null, 'a whiteout from snow the NWS doesn\'t forecast isn\'t scored');
+  assert.equal(fc.src.visibilityDropped, true);
+  // fog with nothing falling in either forecast is kept
+  assert.equal(forecastConditions(snap, h(20)).conditions.visibilityMi, 0.2);
+  // and without an NWS grid the model's burst keeps its own visibility
+  assert.equal(forecastConditions({ ...snap, grid: null }, h(4)).conditions.visibilityMi, 0.12);
+});

@@ -78,7 +78,7 @@ export const PRECIP_TYPES = {
   freezingRain: { label: 'Freezing rain', multiplier: 25, severeRate: 0.012 },
 };
 
-/** Highest multiplier among the types falling (mixed precipitation is scored as its worst component). */
+/** Highest multiplier among the types falling (mixed precipitation is scored as its worst component, except a rain/snow mix: see mixSnowShare). */
 export function precipMultiplier(types) {
   let best = null;
   for (const t of types || []) {
@@ -95,6 +95,21 @@ export function precipMultiplier(types) {
 export function inferPrecipType(tempF) {
   if (tempF == null) return 'rain';
   return tempF <= 34 ? 'snow' : 'rain';
+}
+
+/**
+ * A rain/snow mix is split by air temperature: all rain at 37 °F or warmer, all snow at
+ * 32 °F or colder, a straight blend between (half and half when the temperature isn't
+ * known). Before v41 the whole amount counted as snow (× 6) and, for the wind-driven
+ * rain bonus, as rain as well: a 40 °F mix at 0.08 in/hr with 35 mph gusts scored 82.
+ */
+export const MIX = { allRainF: 37, allSnowF: 32 };
+/** The share of a rain/snow mix that is snow (0–1), or null when it isn't such a mix. */
+export function mixSnowShare(types, tempF) {
+  const t = types || [];
+  if (!t.includes('rain') || !t.includes('snow') || t.includes('sleet') || t.includes('freezingRain')) return null;
+  if (tempF == null) return 0.5;
+  return Math.min(1, Math.max(0, (MIX.allRainF - tempF) / (MIX.allRainF - MIX.allSnowF)));
 }
 
 /**
@@ -117,7 +132,12 @@ export const FROZEN_CAP_IN_HR = { light: 0.10, moderate: 0.20, heavy: 0.40 };
 export function precipParts(c) {
   if (c.precipRateIn == null) return null;
   const rate = Math.max(0, c.precipRateIn);
-  let m = precipMultiplier(c.precipTypes);
+  // A rain/snow mix: its snow share counts as snow, the rest as rain (mixSnowShare).
+  let types = c.precipTypes || [];
+  let share = mixSnowShare(types, c.tempF ?? c.feelsLikeF);
+  if (share != null && share <= 0) { types = types.filter((t) => t !== 'snow'); share = null; }
+  else if (share != null && share >= 1) { types = types.filter((t) => t !== 'rain'); share = null; }
+  let m = precipMultiplier(types);
   if (!m && rate > 0) {
     const t = inferPrecipType(c.tempF);
     m = { type: t, ...PRECIP_TYPES[t], inferred: true };
@@ -125,7 +145,8 @@ export function precipParts(c) {
   const mult = m ? m.multiplier : 1;
   const frozen = m && (m.type === 'snow' || m.type === 'sleet');
   const cap = c.precipFrozenCapIn;
-  const typed = frozen && cap != null && rate > cap ? cap : rate;
+  const snowPart = share != null ? rate * share : rate;
+  const typed = frozen && cap != null && snowPart > cap ? cap : snowPart;
   const asRain = rate - typed;
   // Freezing rain and sleet count at their multiplier up to their own severe rate (the
   // point where a glaze or pellets make every untreated surface treacherous); beyond it,
@@ -140,7 +161,7 @@ export function precipParts(c) {
   }
   if (asRain > 0) terms.push({ in: asRain, mult: 1, as: 'rain' });
   const value = terms.reduce((v, t) => v + t.in * t.mult, 0);
-  return { rate, m, mult, typed, asRain, terms, value };
+  return { rate, m, mult, typed, asRain, terms, value, types, mixShare: share };
 }
 
 /* ------------------------------------------------------------------ */
@@ -407,14 +428,16 @@ export const COMBINATIONS = [
 function comboInputs(c, byKey) {
   const s = (k) => (byKey[k] && !byKey[k].missing ? byKey[k].s : null);
   const rate = c.precipRateIn == null ? null : Math.max(0, c.precipRateIn);
-  const types = c.precipTypes || [];
+  // Water beyond what the reported snow can hold counts as rain here too, and a rain/snow
+  // mix is split by temperature, so no water counts as both snow and rain (precipParts).
+  const p = precipParts(c);
+  const types = p?.types ?? c.precipTypes ?? [];
   const fallback = rate > 0 && !types.length ? inferPrecipType(c.tempF) : null;
   const snowing = types.includes('snow') || fallback === 'snow';
   const raining = types.includes('rain') || fallback === 'rain';
-  // Water beyond what the reported snow can hold counts as rain here too (precipParts).
-  const p = precipParts(c);
+  const mixed = p?.mixShare != null;
   const snowWater = p && p.m?.type === 'snow' ? p.typed : rate;
-  const rainWater = raining ? rate : p ? p.asRain : 0;
+  const rainWater = mixed ? p.asRain : raining ? rate : p ? p.asRain : 0;
   // cold rain: how wet × how cold, for the wind-driven-rain bonus
   const tempF = c.tempF ?? c.feelsLikeF;
   const wet = rate == null ? null : Math.min(1, (rainWater || 0) / COLD_RAIN.wetIn);
