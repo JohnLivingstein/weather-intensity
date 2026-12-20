@@ -202,7 +202,13 @@ test('day average: each day\'s hourly scores added up and divided by the hours; 
   // the explanation does the same arithmetic
   const ex = explainDayAverage(hrs.map((x) => x.score));
   assert.ok(Math.abs(ex.avg - tomorrow.avg) < 1e-9);
-  assert.match(ex.text, /^Day average \d+ \(\w+\): the 24 hourly scores add up to [\d.]+, and [\d.]+ ÷ 24 = [\d.]+\./);
+  assert.match(ex.text, /^Day average \d+ \(\w+ day\): the 24 hourly scores add up to [\d.]+, and [\d.]+ ÷ 24 = [\d.]+\./);
+  // day averages have their own scale: the band names at half the hourly numbers
+  const { dayBandFor } = await import('../js/scoring.js');
+  assert.deepEqual([9.9, 10, 19.9, 20, 34.9, 35, 50, 75].map((v) => dayBandFor(v).dayLabel),
+    ['Calm day', 'Noticeable day', 'Noticeable day', 'Rough day', 'Rough day', 'Severe day', 'Violent day', 'Destructive day']);
+  assert.equal(dayBandFor(20).min, 20);
+  assert.match(explainDayAverage(Array(24).fill(20)).text, /Day average 20 \(Rough day\).*20–35 is a Rough day/);
   assert.equal(explainDayAverage([]), null);
 });
 

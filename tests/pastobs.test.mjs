@@ -460,3 +460,36 @@ test('the model\'s low visibility is dropped where the NWS forecast has nothing 
   // and without an NWS grid the model's burst keeps its own visibility
   assert.equal(forecastConditions({ ...snap, grid: null }, h(4)).conditions.visibilityMi, 0.12);
 });
+
+test('measured snow totals nearby correct the model\'s snowfall for past hours', async () => {
+  const { snowCorrections, measuredSnow12h, scoreDays } = await import('../js/report.js');
+  const now = Date.parse('2026-12-15T12:00:00Z');
+  const h = (k) => now + k * H28;
+  // the model: 0.5 in an hour for 7 hours (3.5 in), ending 16 hours ago
+  const snowing = (x) => x > h(-23) && x <= h(-16);
+  const om = omSeries28(now, { snowfall: (x) => (snowing(x) ? 0.5 : 0), precipitation: (x) => (snowing(x) ? 0.07 : 0), weather_code: (x) => (snowing(x) ? 73 : 3) });
+  const rep = (k, magnitude, distanceMi) => ({ t: h(k) - 10 * 60e3, kind: 'snow', typetext: 'SNOW', magnitude, distanceMi, dir: 'E', total: true });
+  // measured: 7 in two miles away and 5 in ten miles away, an hour after the snow ended
+  const snap = { om, aq: null, grid: null, alerts: [], fetchedAt: now, stormReports: [rep(-15, 7, 2), rep(-15, 5, 10)] };
+  const fixes = snowCorrections(snap);
+  assert.equal(fixes.length, 2);
+  assert.ok(Math.abs(fixes[0].modelIn - 3.5) < 1e-9 && Math.abs(fixes[0].factor - 2) < 1e-9);
+  // nearer reports count more (1 ÷ distance²): factor (2 × 1/4 + 10/7 × 1/100) ÷ (1/4 + 1/100) ≈ 1.978
+  const at = measuredSnow12h(snap, h(-16));
+  assert.ok(Math.abs(at.amount - 3.5 * ((2 / 4 + (5 / 3.5) / 100) / (1 / 4 + 1 / 100))) < 1e-9, `${at.amount}`);
+  assert.match(at.src, /Snow reports within 15 mi: 6\.9 in measured \(2 reports/);
+  assert.equal(measuredSnow12h({ ...snap, stormReports: [] }, h(-16)), null);
+  assert.equal(measuredSnow12h(snap, h(30)), null, 'hours no report covers keep the model');
+  // two totals covering the same snow don't add up: an evening report and the next morning's 24-hour total
+  const both = { ...snap, stormReports: [rep(-15, 7, 2), rep(-3, 7, 2)] };
+  assert.ok(Math.abs(measuredSnow12h(both, h(-16)).amount - 7) < 1e-9);
+  // the day rescored: 3.5 in was advisory level, the measured 6.9 in is Winter Storm Warning level
+  const day = (s) => scoreDays(s, 'UTC', h(-36), h(-12), { minHours: 1 })[0];
+  assert.equal(day({ ...snap, stormReports: [] }).peak.floor.event, 'Winter Weather Advisory–level snow or ice');
+  const fixed = day(snap);
+  assert.equal(fixed.peak.floor.event, 'Winter Storm Warning–level snow');
+  assert.match(fixed.peak.factors.find((f) => f.key === 'snow').source, /Snow reports within 15 mi/);
+  // where the model had no snow at all, the total is spread over the 12 hours before the report
+  const dry = { ...snap, om: omSeries28(now), stormReports: [rep(-15, 6, 2)] };
+  assert.ok(Math.abs(measuredSnow12h(dry, h(-16)).amount - 6) < 1e-9);
+});

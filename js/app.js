@@ -1,7 +1,7 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport, scoreDays, MINE_FIELDS, cleanMine, describeMine } from './report.js';
-import { BANDS, bandRange, bandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
+import { BANDS, bandRange, bandFor, dayBandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
 import { explainImpactFactor, explainAnomalyFactor, explainDayAverage, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
@@ -666,10 +666,10 @@ function renderDays(items, r) {
     const avg = outlookDayAverage(g, items, r, r.location.timeZone);
     const btn = h('button', {
       type: 'button', class: `day band-${p.bandKey}`, 'aria-expanded': String(openDay === g.day), 'aria-controls': 'day-detail',
-      'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}${avg ? `; day average ${shown(avg.avg)}` : ''}. Show why.`,
+      'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}${avg ? `; day average ${shown(avg.avg)}, ${avg.band.dayLabel}` : ''}. Show why.`,
     }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))),
       dayPlusMinus(g, r) ? h('span', { class: 'day-pm' }, `±${dayPlusMinus(g, r)}`) : null,
-      avg ? h('span', { class: 'day-avg', title: 'Day average' }, `avg ${shown(avg.avg)}`) : null);
+      avg ? h('span', { class: `day-avg band-${avg.band.key}`, title: `Day average: ${avg.band.dayLabel}` }, h('span', { class: 'avg-dot' }), `avg ${shown(avg.avg)}`) : null);
     btn.addEventListener('click', () => {
       openDay = openDay === g.day ? null : g.day;
       box.querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -903,7 +903,7 @@ function renderFsHistory() {
     describe: ({ start, end }) => ({
       title: timeFmt(Date.parse(`${e.day}T12:00:00Z`), 'UTC', { weekday: 'long', month: 'short', day: 'numeric' }),
       sub: start === 0 && end === items.length
-        ? `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)}` : ''} · low ${shown(e.low.score)} at ${d.lowAt}`
+        ? `Peak ${shown(e.peak.score)} (${d.bandLabel}) at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)} (${dayBandFor(d.avg).dayLabel})` : ''} · low ${shown(e.low.score)} at ${d.lowAt}`
         : zoomedNote(items[start].hourLabel, items[end - 1].hourLabel),
     }),
   }, 0, items.length, peakIdx);
@@ -1073,7 +1073,7 @@ function localDayKey(t) {
  * service offers) when the saved history has a gap in that window, else 3.
  * A backfill isn't retried within 12 hours, in case some day can't be filled.
  */
-const HISTORY_REV = 18; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²; 14: past hail counts only when confirmed; 15: wind by speed below the warning level, wind-driven rain; 16: light wind counts from 10 mph gusts, 5 mph wind; 17: blizzard level needs snow falling for 3 hours in a row; 18: rain/snow mix split by temperature
+const HISTORY_REV = 19; // 2: station measurements + past alerts; 3: weather-only alert floors; 4: storm reports; 5: unknown-precip fix; 6: hail, tornado minimums, weather on top of alerts; 7: gauge totals capped as snow; 8: small hail not snow; 9: alert-level weather, polygons, ice, blowing snow, totals; 10: hail once, damage-threat minimums, 5-mile tornado/hail reports; 11: snow/ice from the last 12 h, smoke, estimated visibility; 12: measured air quality (AirNow); 13: wind scored on speed²; 14: past hail counts only when confirmed; 15: wind by speed below the warning level, wind-driven rain; 16: light wind counts from 10 mph gusts, 5 mph wind; 17: blizzard level needs snow falling for 3 hours in a row; 18: rain/snow mix split by temperature; 19: measured snow totals correct the model's snowfall
 const historyRevKey = (lat, lon) => `wi-history-rev:${lat.toFixed(1)},${lon.toFixed(1)}`;
 
 function pastDaysNeeded(lat, lon) {
@@ -1152,12 +1152,13 @@ function historyItem(e, tz) {
   const top = e.peak.factors
     ? e.peak.factors.filter((f) => !f.missing && f.points > 0.05).sort((a, b) => b.points - a.points).slice(0, 3)
     : (e.peak.top || []).map(([k, pts]) => ({ key: k, label: FACTOR_LABELS[k] || k, points: pts }));
+  const avg = explainDayAverage(entryScores(e))?.avg ?? e.avg ?? null;
   return {
     entry: e, day: e.day, label: at(e.day, { month: 'short', day: 'numeric' }), monthLabel: at(e.day, { month: 'short' }),
     // the year shows when it isn't this year (old looked-up days, last December in January)
     longLabel: at(e.day, { weekday: 'short', month: 'short', day: 'numeric', ...(e.day.slice(0, 4) !== String(new Date().getFullYear()) ? { year: 'numeric' } : {}) }),
     peak: e.peak.score, low: e.low.score, bandKey: band.key, bandLabel: band.label,
-    avg: explainDayAverage(entryScores(e))?.avg ?? e.avg ?? null,
+    avg, dayBandKey: avg != null ? dayBandFor(avg).key : null, dayBandLabel: avg != null ? dayBandFor(avg).dayLabel : null,
     peakAt: timeFmt(e.peak.t, tz, { hour: 'numeric' }), lowAt: timeFmt(e.low.t, tz, { hour: 'numeric' }), top,
   };
 }
@@ -1204,7 +1205,7 @@ function renderHistory(r) {
   for (const d of [...historyAll].reverse()) {
     tb.append(h('tr', {}, h('td', {}, d.longLabel),
       h('td', {}, `${fmt(d.peak, 1)} ${d.bandLabel}, ${d.peakAt}`),
-      h('td', {}, d.avg != null ? `${fmt(d.avg, 1)} ${bandFor(d.avg).label}` : '—'),
+      h('td', {}, d.avg != null ? `${fmt(d.avg, 1)} ${dayBandFor(d.avg).dayLabel}` : '—'),
       h('td', {}, `${fmt(d.low, 1)}, ${d.lowAt}`)));
   }
 }
@@ -1244,7 +1245,7 @@ function renderDayRecord(panel, d, tz, { note = '', onClose = () => {} } = {}) {
     h('div', {},
       h('div', { class: 'day-title' }, `${d.longLabel}: ${shown(e.peak.score)} `,
         h('span', { class: `band-label band-${d.bandKey}` }, h('span', { class: 'swatch' }), h('span', { class: 'txt' }, d.bandLabel))),
-      h('div', { class: 'muted' }, `Peak ${shown(e.peak.score)} at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)}` : ''} · low ${shown(e.low.score)} (${lowBand.label}) at ${d.lowAt}`)),
+      h('div', { class: 'muted' }, `Peak ${shown(e.peak.score)} at ${d.peakAt}${d.avg != null ? ` · day average ${shown(d.avg)} (${dayBandFor(d.avg).dayLabel})` : ''} · low ${shown(e.low.score)} (${lowBand.label}) at ${d.lowAt}`)),
     close));
   const split = BANDS.filter((b) => e.counts?.[b.key]).reverse().map((b) => `${b.label} ${e.counts[b.key]} h`).join(' · ');
   if (split) panel.append(h('p', { class: 'day-split' }, `${split}.`));
@@ -1405,7 +1406,7 @@ async function rescoreDay(day, panel, status, busyEl) {
 /* Look up a day                                                       */
 /* ------------------------------------------------------------------ */
 const LOOKUP_CACHE_MAX = 40;
-const lookupKey = (lat, lon) => `wi-lookup-v19:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²; v15: confirmed hail; v16: wind by speed below the warning level, wind-driven rain; v17: light-wind onsets; v18: 3-hour blizzard rule; v19: rain/snow mix split
+const lookupKey = (lat, lon) => `wi-lookup-v20:${lat.toFixed(1)},${lon.toFixed(1)}`; // v13: measured air quality (AirNow); v14: wind on speed²; v15: confirmed hail; v16: wind by speed below the warning level, wind-driven rain; v17: light-wind onsets; v18: 3-hour blizzard rule; v19: rain/snow mix split; v20: measured snow totals
 
 function lookupMessage(text) {
   const panel = $('lookup-result');
@@ -1541,7 +1542,7 @@ async function exportHistoryCsv() {
     const e = d.entry;
     const lowBand = BANDS.find((b) => b.key === e.low.band)?.label || '';
     rows.push([e.day, fmt(e.peak.score, 1), d.bandLabel, timeOf(e.peak.t),
-      d.avg != null ? fmt(d.avg, 1) : '', d.avg != null ? bandFor(d.avg).label : '', fmt(e.low.score, 1), lowBand, timeOf(e.low.t),
+      d.avg != null ? fmt(d.avg, 1) : '', d.avg != null ? dayBandFor(d.avg).dayLabel : '', fmt(e.low.score, 1), lowBand, timeOf(e.low.t),
       ...BANDS.map((b) => e.counts?.[b.key] || 0),
       q(d.top.map((f) => `${f.label} ${fmt(f.points, 1)}`).join('; '))].join(','));
   }

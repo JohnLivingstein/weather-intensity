@@ -3,7 +3,7 @@
 // return the steps with the real numbers plugged in, so each point can be
 // checked by hand. The app renders these; the tests check them.
 
-import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, WIND, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, fmt } from './scoring.js';
+import { COMFORT_POINT_F, THERMAL, PRECIP_TYPES, ANOMALY_FACTORS, HAIL, WIND, COMBINATIONS, STORM_REPORTS, RARITY_P, bandFor, dayBandFor, BANDS, DAY_AVERAGE_SCALE, fmt } from './scoring.js';
 import { ROADS } from './roads.js';
 
 export const MINUS = '−';
@@ -419,11 +419,15 @@ export function explainDayAverage(scores, { parts = '' } = {}) {
   const list = (scores || []).filter(Number.isFinite);
   if (!list.length) return null;
   const sum = list.reduce((a, b) => a + b, 0), n = list.length, avg = sum / n;
-  const band = bandFor(avg);
+  // Day averages are read on their own scale: the band names at half the hourly numbers.
+  const band = dayBandFor(avg);
+  const next = BANDS[BANDS.findIndex((b) => b.key === band.key) + 1];
+  const range = next ? `${band.min}–${next.min / DAY_AVERAGE_SCALE}` : `${band.min} and up`;
   const whole = n === 24 ? 'the 24 hourly scores' : `the ${n} hourly scores${parts ? '' : ' it has'}`;
   return {
     avg, sum, hours: n, band,
-    text: `Day average ${shownScore(avg)} (${band.label}): ${whole}${parts ? ` (${parts})` : ''} add up to ${fixed(sum, 1)}, `
-      + `and ${fixed(sum, 1)} ÷ ${n} = ${fixed(avg, 1)}. It sits beside the peak and changes no score.`,
+    text: `Day average ${shownScore(avg)} (${band.dayLabel}): ${whole}${parts ? ` (${parts})` : ''} add up to ${fixed(sum, 1)}, `
+      + `and ${fixed(sum, 1)} ÷ ${n} = ${fixed(avg, 1)}. On the day-average scale ${range} is a ${band.dayLabel}: `
+      + `the bands sit at half the hourly numbers, because holding a score all day is rarer than touching it for an hour.`,
   };
 }

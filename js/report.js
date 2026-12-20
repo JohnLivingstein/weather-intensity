@@ -359,6 +359,7 @@ export function currentConditions(snap, now) {
     if (pc) { c.pressureChange3hMb = pc.change; src.pressureChange3hMb = `Station ${snap.station.id} pressure trend`; }
   }
 
+  applyMeasuredSnow({ conditions: c, src }, snap, now);
   c.stormReports = reportsForNow(snap.stormReports, now);
   if (c.stormReports) src.stormReports = SOURCE_NAMES.stormReports;
   if (snap.roads) {
@@ -589,6 +590,94 @@ function reportsForNow(reports, now) {
   return reports.filter((r) => r.t <= now && r.t >= now - (r.total ? 6 * HOUR : 1.5 * HOUR));
 }
 
+/* ------------------------------------------------------------------ */
+/* Measured snow totals correct the model's snowfall                   */
+/* ------------------------------------------------------------------ */
+
+// Past hours take their snowfall from the weather model, which can miss how much a storm
+// really dropped. NWS snow reports (measured totals from spotters and observers) within
+// 15 miles say what fell, so the model's hourly snowfall is scaled to match them.
+export const SNOW_REPORTS = {
+  windowHours: 24, // a reported total is taken to cover the 24 h up to its report
+  minModelIn: 0.1, // below this the model had no snowfall to scale: the total is spread over the last 12 h
+  spreadHours: 12,
+};
+const snowFixCache = new WeakMap();
+
+/**
+ * Each measured snow total nearby, set against the model: the 24 hours it covers, what was
+ * measured, what the model had in those hours, the factor between them, and its weight
+ * (1 ÷ distance², so nearer reports count more).
+ */
+export function snowCorrections(snap) {
+  const reports = snap.stormReports;
+  if (!Array.isArray(reports) || !snap.om?.snowfall) return [];
+  const hit = snowFixCache.get(reports);
+  if (hit && hit.om === snap.om) return hit.list;
+  const list = [];
+  for (const r of reports) {
+    if (r.kind !== 'snow' || !(r.magnitude > 0) || r.distanceMi == null || r.distanceMi > STORM_REPORTS.radiusMi) continue;
+    const end = Math.ceil(r.t / HOUR) * HOUR;
+    const start = end - SNOW_REPORTS.windowHours * HOUR;
+    const model = omSumBetween(snap.om, 'snowfall', start, end);
+    if (!model || model.coverage < 0.75) continue; // the model's record doesn't cover those hours: nothing to compare
+    list.push({
+      start, end, measuredIn: r.magnitude, modelIn: model.amount, distanceMi: r.distanceMi,
+      weight: 1 / Math.max(1, r.distanceMi) ** 2,
+      factor: model.amount >= SNOW_REPORTS.minModelIn ? r.magnitude / model.amount : null,
+    });
+  }
+  snowFixCache.set(reports, { om: snap.om, list });
+  return list;
+}
+
+/**
+ * The model's snowfall for the hour ending at `end`, corrected by the measured totals that
+ * cover it: scaled by their factors (averaged by weight), or, where the model had no snow
+ * to scale, the measured total spread over the 12 hours before its report.
+ */
+function correctedHourSnow(snap, fixes, end) {
+  const base = omValueAt(snap.om, 'snowfall', end) ?? 0;
+  const cover = fixes.filter((f) => end > f.start && end <= f.end);
+  if (!cover.length) return base;
+  let w = 0, v = 0;
+  for (const f of cover) {
+    w += f.weight;
+    v += f.weight * (f.factor != null ? base * f.factor : end > f.end - SNOW_REPORTS.spreadHours * HOUR ? f.measuredIn / SNOW_REPORTS.spreadHours : 0);
+  }
+  return v / w;
+}
+
+/**
+ * Snow in the 12 hours up to the end of hour t with the measured totals applied, or null
+ * when no measured total covers any of those hours: { amount, src }.
+ */
+export function measuredSnow12h(snap, t) {
+  const fixes = snowCorrections(snap);
+  if (!fixes.length) return null;
+  const h = Math.floor(t / HOUR) * HOUR;
+  const a0 = h - 11 * HOUR, a1 = h + HOUR;
+  const used = fixes.filter((f) => f.start < a1 && f.end > a0);
+  if (!used.length) return null;
+  let sum = 0;
+  for (let end = a0 + HOUR; end <= a1; end += HOUR) sum += correctedHourSnow(snap, used, end);
+  const w = used.reduce((x, f) => x + f.weight, 0);
+  const measured = used.reduce((x, f) => x + f.weight * f.measuredIn, 0) / w;
+  const model = used.reduce((x, f) => x + f.weight * f.modelIn, 0) / w;
+  return {
+    amount: sum,
+    src: `Snow reports within ${STORM_REPORTS.radiusMi} mi: ${fmt(measured, 1)} in measured (${used.length} report${used.length > 1 ? 's' : ''}, nearer ones counting more); the model had ${fmt(model, 1)} in, so its snowfall is scaled to match`,
+  };
+}
+
+/** Put the measured snow into an hour's conditions (past hours and right now). */
+function applyMeasuredSnow(fc, snap, t) {
+  const ms = measuredSnow12h(snap, t);
+  if (!ms) return;
+  fc.conditions.snow12hIn = ms.amount;
+  fc.src.snow12hIn = ms.src;
+}
+
 /** Conditions for a whole hour as history sees them: the forecast/model, with the station's measurements on top. */
 function hourConditions(snap, t) {
   const fc = forecastConditions(snap, t);
@@ -705,6 +794,7 @@ export function scoreDays(snap, tz, fromT, toT, { reason = () => 'No record for 
     const ob = snap.pastObs?.get(t);
     if (ob) applyPastObs(fc, ob, snap.pastObs.get(t - 3 * HOUR), obsLabel);
     applyMeasuredAqi(fc, snap, t, day);
+    applyMeasuredSnow(fc, snap, t); // measured snow totals nearby correct the model's snowfall
     fc.conditions.alerts = snap.pastAlerts || []; // past NWS alerts set the same minimums as live ones
     const reports = reportsForHour(snap.stormReports, t);
     const st = ob ? stationHail(ob.hail, null, obsLabel) : null;

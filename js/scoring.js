@@ -743,6 +743,19 @@ export function bandFor(score) {
   return band;
 }
 
+/**
+ * A day average has its own scale: the same band names at half the hourly numbers
+ * (Calm under 10, Noticeable 10–20, Rough 20–35, Severe 35–50, Violent 50–75, …).
+ * Over the 92 days first checked, a day's average ran at about half its peak hour
+ * (median 0.5), so a day that holds 20 all day is as far from ordinary as an hour at 40.
+ * Read on the hourly scale every one of those days but two came out Calm.
+ */
+export const DAY_AVERAGE_SCALE = 2;
+export function dayBandFor(avg) {
+  const b = bandFor(avg * DAY_AVERAGE_SCALE);
+  return { ...b, min: b.min / DAY_AVERAGE_SCALE, dayLabel: `${b.label} day` };
+}
+
 /* ------------------------------------------------------------------ */
 /* Impact computation                                                  */
 /* ------------------------------------------------------------------ */

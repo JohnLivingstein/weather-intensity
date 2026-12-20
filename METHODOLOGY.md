@@ -365,7 +365,7 @@ Each report becomes "units" of severity, linear in its size. Tornadoes and hail 
 | Flash flooding | 1 |
 | Other flooding | ½ |
 | Lightning damage, blizzard, dust storm, tropical storm | 1 |
-| Rain, snow and ice totals | listed in the day panel, but **not scored**: the accumulation factors measure them |
+| Rain, snow and ice totals | listed in the day panel, but **not scored** as reports: the accumulation factors measure them. Snow totals correct the model's snowfall for past hours (§2.7.3) |
 
 ```
 points = 20 × Σ over kinds of report ( closeness × units of the strongest report of that kind )
@@ -446,6 +446,23 @@ The weather factors say how rough it is to stand outside; they don't say whether
 
 The **Roads nearby** card shows a one-line verdict (slick roads, wintry with crashes, crashes from ordinary traffic, treated, wet, or clear), the nearest road sensors with their surface, pavement temperature and age, MDOT incidents within 25 mi tagged as possibly weather-related, and how many plows are out.
 
+#### 2.7.3 Measured snow totals correct the model (since v42)
+
+Past hours take their snowfall from the weather model's record, and a model can miss how much a storm really dropped. NWS snow reports are measured totals from spotters and observers, so where any lie within 15 miles the model's hourly snowfall is scaled to match them.
+
+```
+for each snow report:   factor = measured total ÷ model's snowfall in the 24 h up to the report
+for each hour covered:  corrected snowfall = model's snowfall × the factors of the reports covering it,
+                        averaged with weight 1 ÷ distance² (nearer reports count more)
+```
+
+- The corrected hourly snowfall feeds **New snow (last 12 h)** and, through it, the Winter Weather Advisory (3 in) and Winter Storm Warning (6 in) levels of §2.5.1. It works both ways: a storm that underperformed is scaled down.
+- Two reports covering the same snow (an evening total and the next morning's 24-hour total) each scale the hours they cover and are averaged, so the snow is never counted twice.
+- Where the model had no snow at all (under 0.1 in), there is nothing to scale, and the measured total is spread evenly over the 12 hours before its report.
+- The hourly precipitation rate isn't changed: the reports give depth, not when it fell or its water content.
+- **Example: December 14, 2026.** A Winter Weather Advisory was in effect and the model had 3.4 in, so the day peaked at 49.6 (Rough). Reports that evening: 5.8 in at Unionville (4.6 mi), 7.6 in at Fairgrove (6.8 mi), 5.6 in at Sebewaing (8.5 mi). Weighted by distance that is 6.2 in at the default location, a factor of 1.86. Six inches in under 12 hours is Winter Storm Warning level whether or not the warning was issued, so the day now peaks at **84 (Severe)** with a day average of 38 (a Severe day). The early hours of December 15 keep that level until the snow is more than 12 hours old.
+- It applies to history, looked-up days and right now. Forecast hours have no reports to check against.
+
 ### 2.8 Why these weights (and the changes I made)
 
 I started from your weights for every factor group, then trimmed them about 10% to make room for hail:
@@ -501,10 +518,32 @@ On a whole day that is the 24 hourly scores ÷ 24.
 | Dense fog (0.1 mi) from 6 to 9 AM, calm otherwise | 43.5 | 227.7 | **9.5** |
 | 30 mph wind, 50 mph gusts all day | 44.2 | 1061.3 | **44.2** |
 
-- **Where it shows:** under each day's tile in the 7-day outlook ("avg 9"), in each day's panel with its arithmetic, as a line across each bar of the history chart, in the history list, and in the CSV export (`day_average`).
+- **Where it shows:** under each day's tile in the 7-day outlook ("avg 9", with a dot in its day-band colour), in each day's panel with its arithmetic, as the bars of the history chart, in the history list, and in the CSV export (`day_average`, `day_average_band`).
+- **The history chart is drawn by the day average (since v42).** Each bar is the day's average, coloured on the day-average scale below; a line above it marks the day's peak hour. Before v42 it was the other way round: the bar ran from the low to the peak with a line at the average.
 - **Today** counts the hours already past (scored the way history is, from the station and the model's record of the past), the current hour (the "now" score) and the forecast hours left.
 - **Days with missing hours** (a past day with a gap in its record, or the last outlook day, which ends 168 hours from now) divide by the hours they have, and the panel says so. Days with a daylight-saving change have 23 or 25 hours.
 - **Saved days** already keep their 24 hourly scores, so the average appears for every day saved on the phone without a rebuild.
+
+#### 2.10.1 The day-average scale (since v42)
+
+A day average is not an hourly score and isn't read on the hourly bands. Holding 20 for 24 hours is far rarer than touching 20 for one, yet on the hourly bands it would still be the top of Calm. So day averages have their own scale: **the same band names at half the hourly numbers.**
+
+| Day band | Day average | (hourly band, for comparison) |
+|---|---|---|
+| Calm day | under 10 | under 20 |
+| Noticeable day | 10–20 | 20–40 |
+| Rough day | 20–35 | 40–70 |
+| Severe day | 35–50 | 70–100 |
+| Violent day | 50–75 | 100–150 |
+| Destructive day | 75–100 | 150–200 |
+| Extreme day | 100–150 | 200–300 |
+| Catastrophic day | 150–250 | 300–500 |
+| Apocalyptic day | 250 and up | 500 and up |
+
+- **Why half.** Over the 92 days first checked at the default location, a day's average ran at about half its peak hour (median 0.50; a quarter of days under 0.3, a quarter over 0.6). A day whose worst hour sits on a band's edge therefore typically averages half that number, so halving puts the day band where the hourly band would be for an ordinary day of that kind, and a day that holds its level all day lands a band higher than its peak alone suggests.
+- **What it gives.** Of those 92 days, on the hourly bands 90 averages were Calm and 2 Noticeable. On the day scale 67 are Calm days, 22 Noticeable days, 2 Rough days (October 23, average 20, and December 15, average 23) and 1 a Severe day (December 14, the snowstorm, average 38).
+- The two examples above: the foggy morning (average 9.5) is a **Calm day** with a Rough peak; the windy day (average 44.2) is a **Severe day** though no hour passed Rough.
+- It is a labelling scale only. It changes no hourly score, no peak and no average.
 
 ## 3. Anomaly Score
 
@@ -888,4 +927,6 @@ The app rebuilds past days hour by hour and scores every hour with the same form
 - **Road sensors are few and far between.** Rural roads often have no sensor within 20 miles, and a sensor sees one spot on one highway. A sensor can read "Ice" on a bridge deck while the roads around it are only wet, or miss black ice on a county road. Closeness lowers a distant sensor's weight but can't fix that.
 - **Crashes can't be told apart one by one.** MDOT's feed says "Crash", not why. The app counts crashes only on wintry roads, which keeps dry-weather traffic out, but a crash on a wintry day may still have nothing to do with the weather. Crashes are listed only in Michigan, and only on the roads MDOT reports (mostly freeways and state routes); city and county roads are missing.
 - **The road copy can stop.** GitHub pauses scheduled jobs after 60 days with no commits to the repository, and runs can start late. A copy older than 45 minutes is ignored and the Data card shows the road source as failed; re-enable the job from the repository's Actions tab.
+- **Snow reports are few and uneven.** The correction uses whatever totals were reported within 15 miles, which may be one measurement several miles away, taken at a different time than the snow ended, on a different surface. A reported total is assumed to cover the 24 hours before it. Where nobody reported, the model's snowfall stands.
+- **The day-average scale is a rule of thumb.** "Half the hourly numbers" comes from one place's 92 days; somewhere with steadier or spikier weather the typical ratio will differ.
 - **Your choices.** The onsets, references and multipliers are judgment calls anchored to NWS and EPA criteria. Change them in `js/scoring.js`, update this file, and run `npm test`.
