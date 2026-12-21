@@ -1,7 +1,7 @@
 // Weather Intensity — app controller: location, refresh, offline, rendering.
 import { loadSnapshot, loadArchiveDay, makeGetJSON, FALLBACK_LOCATION, localParts } from './data.js';
 import { buildReport, scoreDays, MINE_FIELDS, cleanMine, describeMine } from './report.js';
-import { BANDS, bandRange, bandFor, dayBandFor, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
+import { BANDS, bandRange, bandFor, dayBandFor, DAY_AVERAGE_SCALE, fmt, IMPACT_FACTORS, COMBINATIONS, alertExclusion, alertFloor } from './scoring.js';
 import { explainImpactFactor, explainAnomalyFactor, explainDayAverage, sumLine, shownScore, fixed, MINUS } from './explain.js';
 import { renderChart, renderRangeChart } from './chart.js';
 import { APP_VERSION, RELEASED } from './version.js';
@@ -669,7 +669,7 @@ function renderDays(items, r) {
       'aria-label': `${g.label}: peak ${shown(p.score)}, ${p.bandLabel}, ${p.longLabel}${avg ? `; day average ${shown(avg.avg)}, ${avg.band.dayLabel}` : ''}. Show why.`,
     }, h('span', { class: 'swatch' }), h('span', { class: 'day-name' }, g.label), h('span', { class: 'day-peak' }, String(shown(p.score))),
       dayPlusMinus(g, r) ? h('span', { class: 'day-pm' }, `±${dayPlusMinus(g, r)}`) : null,
-      avg ? h('span', { class: `day-avg band-${avg.band.key}`, title: `Day average: ${avg.band.dayLabel}` }, h('span', { class: 'avg-dot' }), `avg ${shown(avg.avg)}`) : null);
+      avg ? h('span', { class: `day-avg band-${avg.band.key}`, title: `Day average: ${avg.band.dayLabel}` }, h('span', { class: 'avg-dot' }), `${avg.avg >= 100 ? '' : 'avg '}${shown(avg.avg)}`) : null); // three digits: no room for the word
     btn.addEventListener('click', () => {
       openDay = openDay === g.day ? null : g.day;
       box.querySelectorAll('.day').forEach((b) => b.setAttribute('aria-expanded', 'false'));
@@ -1631,6 +1631,18 @@ function renderLegend() {
   const ul = $('legend');
   ul.textContent = '';
   BANDS.forEach((b, i) => ul.append(h('li', { class: `band-${b.key}` }, h('span', { class: 'swatch' }), `${b.label} ${bandRange(i)}`)));
+  // Day averages have their own scale (the band names at half the hourly numbers): its key
+  // sits under the 7-day tiles (the dot beside "avg") and under the history bars.
+  const half = (v) => String(v / DAY_AVERAGE_SCALE);
+  for (const id of ['day-legend', 'history-day-legend']) {
+    const dl = $(id);
+    dl.textContent = '';
+    BANDS.forEach((b, i) => {
+      const next = BANDS[i + 1];
+      dl.append(h('li', { class: `band-${b.key}` }, h('span', { class: 'swatch' }), `${b.label} day ${next ? `${half(b.min)}–${half(next.min)}` : `${half(b.min)}+`}`));
+    });
+    if (id === 'history-day-legend') dl.append(h('li', {}, h('span', { class: 'peak-key' }), 'Peak hour (on the hourly scale)'));
+  }
 }
 
 /* ------------------------------------------------------------------ */

@@ -91,6 +91,8 @@
       <div id="day-detail" class="day-detail" hidden></div>
       <p id="outlook-note" class="note" hidden></p>
       <ul id="legend" class="legend" aria-label="Bands"></ul>
+      <p class="legend-title">Day average key (the dot beside each day's "avg")</p>
+      <ul id="day-legend" class="legend day-legend" aria-label="Day average bands"></ul>
       <details class="table-view">
         <summary>Show as list</summary>
         <table id="outlook-table"><thead><tr><th scope="col">Hour</th><th scope="col">Impact</th><th scope="col">Band</th><th scope="col">Biggest factor</th></tr></thead><tbody></tbody></table>
@@ -117,6 +119,8 @@
       <div id="history-chart" class="chart chart-sm"></div>
       <div id="history-tip" class="chart-tip" role="tooltip" hidden></div>
       <p class="note">Each bar is the day's average (all its hourly scores ÷ 24), coloured on the day-average scale: the same band names at half the hourly numbers, so an average of 20 is a Rough day. The line above it is the day's peak hour. Tap a day to see why it peaked. Every day is saved on this phone and kept; full screen (⤢) shows them all. Rebuilt hour by hour from what the nearest station measured and past NWS alerts, with the weather model's record filling gaps.</p>
+      <p class="legend-title">Day average key (the bars)</p>
+      <ul id="history-day-legend" class="legend day-legend" aria-label="Day average bands"></ul>
       <div id="history-detail" class="day-detail" hidden></div>
       <div class="history-actions">
         <button id="history-export" class="text-btn" type="button">Export all days (CSV)</button>
