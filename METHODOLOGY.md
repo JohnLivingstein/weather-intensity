@@ -451,9 +451,9 @@ The **Roads nearby** card shows a one-line verdict (slick roads, wintry with cra
 Past hours take their snowfall from the weather model's record, and a model can miss how much a storm really dropped. NWS snow reports are measured totals from spotters and observers, so where any lie within 15 miles the model's hourly snowfall is scaled to match them.
 
 ```
-for each snow report:   factor = measured total ÷ model's snowfall in the 24 h up to the report
-for each hour covered:  corrected snowfall = model's snowfall × the factors of the reports covering it,
-                        averaged with weight 1 ÷ distance² (nearer reports count more)
+each report:  factor = measured total ÷ model's snowfall, 24 h before it
+each hour:    snowfall = model's snowfall × average factor
+              (reports covering that hour, weighted 1 ÷ distance²)
 ```
 
 - The corrected hourly snowfall feeds **New snow (last 12 h)** and, through it, the Winter Weather Advisory (3 in) and Winter Storm Warning (6 in) levels of §2.5.1. It works both ways: a storm that underperformed is scaled down.
