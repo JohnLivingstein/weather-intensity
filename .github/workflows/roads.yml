@@ -52,10 +52,12 @@ jobs:
         run: scripts/road-loop.sh
       # Only after a successful run, so a broken one can't restart itself over and over.
       - name: Start the next run (November to April)
-        if: inputs.minutes != '0'
+        # The check on minutes is in the shell on purpose: in an `if:`, an empty input equals '0'.
         env:
+          LOOP_MINUTES: ${{ inputs.minutes }}
           GH_TOKEN: ${{ github.token }}
         run: |
+          if [ "$LOOP_MINUTES" = 0 ]; then echo "One copy was asked for."; exit 0; fi
           case $(TZ=America/Detroit date +%m) in
             11|12|01|02|03|04) gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/roads.yml/dispatches" -f ref="$GITHUB_REF_NAME" ;;
             *) echo "Out of season: the schedule takes over." ;;
