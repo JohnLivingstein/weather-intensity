@@ -576,7 +576,7 @@ function renderRoads(r) {
       ? `${rd.plows.count} out (${rd.plows.plowing} plowing, the rest salting).${rd.plows.nearest[0] ? ` Nearest: ${rd.plows.nearest[0].status || 'out'}, ${mi(rd.plows.nearest[0])}.` : ''} Shown as evidence only; plows add no points.`
       : 'None out nearby.'));
   }
-  if (rd.midriveAt) box.append(h('p', { class: 'note' }, `MDOT Mi Drive copy from ${timeFmt(rd.midriveAt, tz)} (refreshed about every 10 minutes).`));
+  if (rd.midriveAt) box.append(h('p', { class: 'note' }, `MDOT Mi Drive copy from ${timeFmt(rd.midriveAt, tz)} (refreshed about every 10 minutes from November to April).`));
 }
 
 let lastChartItems = null;

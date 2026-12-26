@@ -1,46 +1,62 @@
-# Every 10 minutes: fetch Michigan road incidents and snowplows from MDOT Mi Drive
-# (scripts/fetch-roads.mjs) and publish them as roads.json on the `data` branch.
-# MDOT's feeds can't be read from a browser (no CORS header); raw.githubusercontent.com
-# can, so the app reads https://raw.githubusercontent.com/<owner>/<repo>/data/roads.json.
-# The `data` branch is rewritten as one commit each run so its history never grows.
+# Copies Michigan road incidents and snowplows from MDOT Mi Drive (scripts/fetch-roads.mjs)
+# to roads.json on the `data` branch, which the app reads from raw.githubusercontent.com
+# (MDOT's feeds send no CORS header, so a browser can't read them).
+#
+# GitHub starts scheduled runs hours late, so the timer isn't what keeps the data fresh.
+# From November to April each run stays up for 5.5 hours, copies every 10 minutes
+# (scripts/road-loop.sh), then starts the next run itself. The schedule only restarts that
+# chain if it breaks. From May to October each scheduled run makes one copy and ends.
+#
+# To stop it: disable "Road data" in the Actions tab, then cancel the run in progress.
 # Note: GitHub pauses scheduled workflows after 60 days with no commits to the repository;
 # re-enable it from the Actions tab if that happens.
 name: Road data
 
 on:
   schedule:
-    - cron: '*/10 * * * *'
+    - cron: '23 * * * *'
   workflow_dispatch:
+    inputs:
+      minutes:
+        description: How long to keep copying (empty = by season, 0 = one copy)
+        default: ''
+      interval:
+        description: Seconds between copies
+        default: '600'
 
 permissions:
   contents: write
+  actions: write # to start the next run
 
 concurrency:
   group: road-data
   cancel-in-progress: false
 
 jobs:
-  fetch:
+  copy:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: scripts
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-      - name: Fetch MDOT Mi Drive
-        run: mkdir -p out && node scripts/fetch-roads.mjs out/roads.json
-      - name: Publish to the data branch
-        working-directory: out
+      - name: Copy MDOT Mi Drive to the data branch
         env:
-          TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
+          LOOP_MINUTES: ${{ inputs.minutes }}
+          INTERVAL_SECONDS: ${{ inputs.interval || '600' }}
+          PUSH_URL: https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git
+        run: scripts/road-loop.sh
+      # Only after a successful run, so a broken one can't restart itself over and over.
+      - name: Start the next run (November to April)
+        if: inputs.minutes != '0'
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          git init -q -b data
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add roads.json
-          git commit -q -m "Road data $(date -u +%Y-%m-%dT%H:%MZ)"
-          git push -q -f "https://x-access-token:${TOKEN}@github.com/${REPO}.git" data
+          case $(TZ=America/Detroit date +%m) in
+            11|12|01|02|03|04) gh api -X POST "repos/$GITHUB_REPOSITORY/actions/workflows/roads.yml/dispatches" -f ref="$GITHUB_REF_NAME" ;;
+            *) echo "Out of season: the schedule takes over." ;;
+          esac

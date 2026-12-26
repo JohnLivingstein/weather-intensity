@@ -6,7 +6,7 @@
 //    pavement temperature from sensors in the road. Read straight from the browser.
 //  - Michigan only: MDOT Mi Drive incidents (crashes, disabled vehicles, flooding…) and
 //    snowplow positions. MDOT's feed can't be read from a browser, so a GitHub Actions
-//    job copies it every 10 minutes to roads.json on this repository's `data` branch.
+//    job copies it every 10 minutes (November to April) to roads.json on this repository's `data` branch.
 //
 // What counts toward the score is what the pavement itself says (ice, snow or slush on
 // the road), plus crashes only when the roads are wintry. A crash on a dry or merely

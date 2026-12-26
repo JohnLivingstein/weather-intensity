@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 // Fetches Michigan road incidents and snowplow positions from MDOT's Mi Drive map
 // and writes them as clean JSON (roads.json). MDOT's feeds send no CORS header, so
-// a browser can't read them: a scheduled GitHub Actions job (.github/workflows/roads.yml)
-// runs this every 10 minutes and publishes the file on the repository's `data` branch,
+// a browser can't read them: a GitHub Actions job (.github/workflows/roads.yml)
+// runs this every 10 minutes from November to April and publishes the file on the repository's `data` branch,
 // where the app reads it from raw.githubusercontent.com.
 //
 //   node scripts/fetch-roads.mjs [out-file]   (default: roads.json)
